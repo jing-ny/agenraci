@@ -301,16 +301,25 @@ stub targets `(STUB)` in their output.
   `incomplete` (could not be established: missing or unreadable evidence, an
   unsupported pattern, an approver role with no human, no `github` key; never a
   pass) or `not-applicable` (`github: none`); drift beats incomplete beats verified.
-  Bypass permissions are not judged yet (#80): live mode does not read them, so a
-  live run is `incomplete`, and an offline export that lists any bypass is
-  `incomplete`. Enabled auto-merge is not drift: GitHub auto-merge waits for
+  It also judges who can bypass the review requirement (#80): repository admins
+  when classic protection does not enforce admins, classic bypass allowances, and
+  each active ruleset's bypass list, with teams, roles and admins expanded to people
+  from the collaborator list and team members. Protection sources stack, so a person
+  skips a requirement only by bypassing every source that enforces it. Anyone who can
+  bypass and is not a break-glass holder of the gate is `drift`; a break-glass holder
+  is allowed and listed as a `note` (GitHub enforces neither the break-glass condition
+  nor after-the-fact review); a bypass list that could not be read, or a team or role
+  that could not be resolved to people, is `incomplete`. Reading bypass lists needs an
+  admin-level token, so with the default workflow token a live run is `incomplete`.
+  Enabled auto-merge is not drift: GitHub auto-merge waits for
   required reviews and checks (#81). Exit codes: `0` verified or nothing to
   verify, `1` drift, `2` incomplete or could-not-check; `--allow-incomplete`
   turns an incomplete `2` into `0` with a warning, never hides drift, and never
   passes could-not-check. `--format json` adds a
   top-level `status`, `evidence` (`live` or `snapshot`) and per-action results
   (`ok`, `findings` and `unenforceable` are kept, deprecated); `--format sarif`
-  reports drift as `error` and incomplete as `warning`. The branch settings come
+  reports drift as `error`, incomplete as `warning` and the break-glass caveat as
+  `note`. The branch settings come
   either live via `gh api` (`--repo OWNER/REPO`, reading and unioning GitHub's
   classic branch-protection and ruleset shapes) or from an offline export
   (`--settings <json>`, in which an absent field is missing evidence, never a

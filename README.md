@@ -18,10 +18,11 @@ three maintainer trials. See the [next-round plan](PLAN.md) and
 **Current verification limitations:** in the latest release (v0.2.1), the checker compares
 selected protection settings and owner names mentioned anywhere in CODEOWNERS, so passing
 does not establish path-specific approval or the designated gate approver. The main branch
-now judges each gated action path by path against the designated approvers
-([contract](docs/verification-contract.md)), but it does not judge bypass permissions yet
-([#80](https://github.com/jing-ny/agenraci/issues/80)), so a live check there reports
-`incomplete`, never a pass.
+now judges each gated action path by path against the designated approvers, and judges
+who can bypass the review ([#80](https://github.com/jing-ny/agenraci/issues/80)), as the
+[contract](docs/verification-contract.md) defines. Reading bypass lists needs an
+admin-level token; with the default workflow token a live check reports `incomplete`,
+never a pass.
 
 For decades, teams have used **RACI** — a simple chart of who is *Responsible,
 Accountable, Consulted, and Informed* for each kind of work. RACI quietly assumes

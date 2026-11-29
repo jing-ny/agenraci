@@ -538,7 +538,8 @@ def _verify_sarif_document(charter_path: Path, entries) -> dict:
     file-level, pinned to the charter file, since verify references a repo/branch/
     action rather than a source line. Drift ⇒ ``error``; incomplete ⇒ ``warning``
     (``unenforceable`` for an approver role with no human, ``incomplete`` for
-    everything else that could not be established).
+    everything else that could not be established); a break-glass holder who can
+    bypass the review is a ``note`` (verified with a caveat, D4).
     """
     rule_descriptors = [
         {"id": "drift", "name": "charter drift",
@@ -548,6 +549,9 @@ def _verify_sarif_document(charter_path: Path, entries) -> dict:
         {"id": "unenforceable", "name": "unenforceable action",
          "shortDescription": {"text": "The charter declares a gate GitHub branch protection cannot express "
                                       "(an approver role with no human member)."}},
+        {"id": "break-glass-bypass", "name": "break-glass bypass",
+         "shortDescription": {"text": "A break-glass holder can bypass the review; GitHub does not "
+                                      "enforce the charter's break-glass condition."}},
     ]
     uri = str(charter_path)
     results = []
@@ -559,6 +563,8 @@ def _verify_sarif_document(charter_path: Path, entries) -> dict:
             for r in a.reasons:
                 if r.kind == "drift":
                     rule_id, level = "drift", "error"
+                elif r.kind == "note":
+                    rule_id, level = "break-glass-bypass", "note"
                 elif r.code == "no-human-approver":
                     rule_id, level = "unenforceable", "warning"
                 else:
@@ -602,8 +608,11 @@ def _echo_actions(report) -> None:
         label = (f"{a.action} (github: none)" if a.status == "not-applicable"
                  else a.action)
         _echo(f"  {color}{mark} {a.status}{_RESET} {label}")
-        for r in sorted(a.reasons, key=lambda r: r.kind != "drift"):
-            tag = f"{_RED}drift{_RESET}" if r.kind == "drift" else f"{_DIM}incomplete{_RESET}"
+        order = {"drift": 0, "incomplete": 1, "note": 2}
+        for r in sorted(a.reasons, key=lambda r: order.get(r.kind, 1)):
+            tag = (f"{_RED}drift{_RESET}" if r.kind == "drift" else
+                   f"{_DIM}note{_RESET}" if r.kind == "note" else
+                   f"{_DIM}incomplete{_RESET}")
             _echo(f"      - {tag}: {r.message}")
 
 

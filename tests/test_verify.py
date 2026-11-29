@@ -378,8 +378,10 @@ def test_fetch_live_reads_the_evidence_verify_needs():
     assert prot.owner_permissions == {"alice": True}
     assert prot.teams["o/rel"].write is True
     assert prot.teams["o/rel"].members == ["alice"]
-    # Bypass evidence is not read yet (#80), so it stays unknown.
-    assert prot.enforce_admins is None and prot.bypass_actors is None
+    # The classic body does not say whether admins are enforced, so who can
+    # bypass it stays unknown (#80).
+    [classic] = prot.bypass_sources
+    assert classic.actors is None and "admins are enforced" in classic.unread
 
 
 def test_fetch_live_team_access_uses_the_repository_media_type():
@@ -617,19 +619,66 @@ def test_parse_protection_reads_permission_strings_and_bare_error_lines():
     assert prot.codeowners_errors == [{"line": 3}]
 
 
-def test_cli_live_mode_uses_the_live_reader(tmp_path, monkeypatch):
+def _live_fake(classic):
     def fake(repo, branch):
         return protection_from_github(
-            branch=branch, protection=json.loads(_CLASSIC), codeowners="* @alice\n",
+            branch=branch, protection=classic, codeowners="* @alice\n",
             codeowners_path=".github/CODEOWNERS", codeowners_errors=[],
             owner_permissions={"alice": True}, teams={})
-    monkeypatch.setattr("agenraci.cli.fetch_live_protection", fake)
+    return fake
+
+
+def test_cli_live_mode_uses_the_live_reader(tmp_path, monkeypatch):
+    classic = dict(json.loads(_CLASSIC), enforce_admins={"enabled": True})
+    monkeypatch.setattr("agenraci.cli.fetch_live_protection", _live_fake(classic))
     result = _invoke(_charter(tmp_path, _HUMAN_GATED), "--repo", "o/r", "--format", "json")
     payload = json.loads(result.stdout)
     assert payload["evidence"] == "live"
-    # Everything but bypass was read, so this is incomplete (exit 2), never clean.
+    assert result.exit_code == 0, result.stdout
+    assert payload["status"] == "verified"
+
+
+def test_cli_live_mode_unread_bypass_is_incomplete(tmp_path, monkeypatch):
+    # The default workflow token cannot read classic protection at all.
+    from agenraci.adapters.github import _UNREAD
+    monkeypatch.setattr("agenraci.cli.fetch_live_protection", _live_fake(_UNREAD))
+    result = _invoke(_charter(tmp_path, _HUMAN_GATED), "--repo", "o/r", "--format", "json")
+    payload = json.loads(result.stdout)
     assert result.exit_code == 2
-    assert {r["code"] for r in payload["actions"][0]["reasons"]} == {"bypass-unchecked"}
+    codes = {r["code"] for r in payload["actions"][0]["reasons"]}
+    assert "bypass-unchecked" in codes
+
+
+def test_cli_break_glass_bypass_is_a_note_not_a_failure(tmp_path):
+    charter = _charter(tmp_path, _HUMAN_GATED.replace(
+        "gate: { approver: owner, on_timeout: block }",
+        "gate: { approver: owner, on_timeout: block,"
+        " break_glass: { who: owner, condition: sev1 } }"))
+    settings = _full(tmp_path, bypass_actors=["@alice"])
+    result = _invoke(charter, "--settings", settings, "--format", "json")
+    assert result.exit_code == 0, result.stdout
+    [reason] = json.loads(result.stdout)["actions"][0]["reasons"]
+    assert reason["kind"] == "note" and reason["code"] == "break-glass-bypass"
+    human = _invoke(charter, "--settings", settings)
+    assert human.exit_code == 0 and "note:" in human.stdout and "VERIFIED" in human.stdout
+    sarif = json.loads(_invoke(charter, "--settings", settings, "--format", "sarif").stdout)
+    [res] = sarif["runs"][0]["results"]
+    assert res["level"] == "note" and res["ruleId"] == "break-glass-bypass"
+
+
+def test_cli_explicit_bypass_is_drift(tmp_path):
+    settings = _full(tmp_path, bypass_actors=[{"actor_type": "User", "login": "bob"}],
+                     owner_permissions={"alice": "write", "bob": "write"})
+    result = _invoke(_charter(tmp_path, _HUMAN_GATED), "--settings", settings,
+                     "--format", "json")
+    assert result.exit_code == 1
+    assert any("@bob" in f["message"] for f in json.loads(result.stdout)["findings"])
+
+
+def test_cli_rejects_a_malformed_bypass_actor(tmp_path):
+    settings = _full(tmp_path, bypass_actors=[{"actor_type": "Robot"}])
+    result = _invoke(_charter(tmp_path, _HUMAN_GATED), "--settings", settings)
+    assert result.exit_code == 2 and "actor_type" in result.stdout
 
 
 def test_cli_live_could_not_check_exit_two(tmp_path, monkeypatch):

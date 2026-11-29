@@ -7,6 +7,7 @@ GitHub evidence directly, then checks the status verify assigns (#79).
 import yaml
 
 from agenraci.adapters.github import (
+    Collaborator,
     GitHubProtection,
     TeamFacts,
     compile,
@@ -14,6 +15,7 @@ from agenraci.adapters.github import (
     protection_from_github,
     verify_github,
 )
+from agenraci.adapters.github import _UNREAD
 from agenraci.schema import Charter
 
 
@@ -157,10 +159,118 @@ def test_example_14_missing_bypass_evidence_is_incomplete():
     assert "bypass-unchecked" in _codes(report)
 
 
-def test_bypass_actors_are_not_judged_yet():
+def test_example_11_repository_admin_role_bypass_is_drift():
+    # Bob is an admin and not a break-glass holder (alice is).
+    prot = _prot(bypass_actors=[{"actor_type": "RepositoryRole", "role": "admin",
+                                 "bypass_mode": "always"}],
+                 collaborators={"alice": Collaborator(False, True, "write"),
+                                "bob": Collaborator(True, True, "admin")})
+    report = verify_github(_charter(), prot)
+    assert report.status == "drift"
+    assert "bypass-actor" in _codes(report)
+    assert any("@bob" in f.message for f in report.findings)
+
+
+def test_example_12_break_glass_bypass_is_verified_with_a_caveat():
+    prot = _prot(bypass_actors=[{"actor_type": "User", "login": "alice"}])
+    report = verify_github(_charter(), prot)
+    assert report.status == "verified"
+    [note] = [r for r in _action(report).reasons if r.kind == "note"]
+    assert note.code == "break-glass-bypass" and "@alice" in note.message
+    assert "sev1" in note.message
+    assert report.findings == []
+
+
+def test_unknown_bypass_actor_is_incomplete():
     report = verify_github(_charter(), _prot(bypass_actors=[{"actor_type": "Team"}]))
     assert report.status == "incomplete"
-    assert "bypass-not-judged" in _codes(report)
+    assert "bypass-unresolved" in _codes(report)
+
+
+def test_admins_not_enforced_without_an_admin_list_is_incomplete():
+    report = verify_github(_charter(), _prot(enforce_admins=False))
+    assert report.status == "incomplete"
+    assert "bypass-unresolved" in _codes(report)
+
+
+def test_admins_not_enforced_and_an_ineligible_admin_is_drift():
+    prot = _prot(enforce_admins=False, owner_type="User",
+                 collaborators={"alice": Collaborator(True, True, "admin"),
+                                "bob": Collaborator(True, True, "admin")})
+    report = verify_github(_charter(), prot)
+    assert report.status == "drift"
+    assert any("@bob" in f.message for f in report.findings)
+
+
+def test_personal_repo_admins_are_all_break_glass_holders():
+    # A personal repo has no custom roles, so the owner is the only admin.
+    prot = _prot(enforce_admins=False, owner_type="User",
+                 collaborators={"alice": Collaborator(True, True, "admin"),
+                                "bob": Collaborator(False, True, "write")})
+    report = verify_github(_charter(), prot)
+    assert report.status == "verified"
+    assert "break-glass-bypass" in _codes(report)
+
+
+def test_org_repo_admins_not_enforced_cannot_rule_out_custom_roles():
+    prot = _prot(enforce_admins=False, owner_type="Organization",
+                 collaborators={"alice": Collaborator(True, True, "admin"),
+                                "bob": Collaborator(False, True, "write")})
+    report = verify_github(_charter(), prot)
+    assert report.status == "incomplete"
+    reason = next(r for r in _action(report).reasons if r.code == "bypass-unresolved")
+    assert "custom repository role" in reason.message and "@bob" in reason.message
+
+
+def test_bypass_actor_without_write_access_cannot_merge():
+    prot = _prot(bypass_actors=["@bob"],
+                 collaborators={"alice": Collaborator(True, True, "admin")})
+    assert verify_github(_charter(), prot).status == "verified"
+
+
+def test_team_bypass_with_an_ineligible_member_is_drift():
+    prot = _prot(bypass_actors=["@org/release"],
+                 teams={"org/release": TeamFacts(members=["alice", "bob"], write=None)})
+    report = verify_github(_charter(), prot)
+    assert report.status == "drift"
+    assert any("@bob" in f.message for f in report.findings)
+    assert "break-glass-bypass" in _codes(report)  # alice, listed with the caveat
+
+
+def test_app_and_deploy_key_bypass_is_drift():
+    for actor in ({"actor_type": "Integration", "actor_id": 7},
+                  {"actor_type": "DeployKey", "bypass_mode": "always"}):
+        report = verify_github(_charter(), _prot(bypass_actors=[actor]))
+        assert report.status == "drift", actor
+
+
+def test_pull_request_and_exempt_modes_are_still_bypass():
+    for mode in ("pull_request", "exempt"):
+        prot = _prot(bypass_actors=[{"actor_type": "User", "login": "bob",
+                                     "bypass_mode": mode}])
+        report = verify_github(_charter(), prot)
+        assert report.status == "drift", mode
+        assert mode in report.findings[0].message
+
+
+def test_role_bypass_for_a_lower_role_leaves_higher_roles_unknown():
+    prot = _prot(bypass_actors=[{"actor_type": "RepositoryRole", "role": "write"}],
+                 collaborators={"alice": Collaborator(True, True, "admin"),
+                                "bob": Collaborator(True, True, "admin")})
+    report = verify_github(_charter(), prot)
+    assert report.status == "incomplete"
+    assert "higher role" in " ".join(r.message for r in _action(report).reasons)
+
+
+def test_gate_without_break_glass_makes_any_bypass_drift():
+    charter = Charter.model_validate(yaml.safe_load(
+        "project: t\nroles: [owner, dev]\n"
+        "members:\n  - { name: alice, type: human, role: owner }\n"
+        "actions:\n  merge_to_main:\n    responsible: dev\n    accountable: owner\n"
+        "    gate: { approver: owner, on_timeout: block }\n"
+        "    github: {paths: ['*']}\n"))
+    report = verify_github(charter, _prot(bypass_actors=["@alice"]))
+    assert report.status == "drift"
 
 
 def test_example_15_unmapped_action_is_incomplete():
@@ -351,24 +461,40 @@ def test_export_null_enforce_admins_means_no_classic_protection():
 
 # ---- live evidence shape ---------------------------------------------------
 
-def test_live_protection_never_claims_bypass_evidence_yet():
-    classic = {"required_pull_request_reviews": {
-        "required_approving_review_count": 1, "require_code_owner_reviews": True,
-        "dismiss_stale_reviews": True}}
+def test_example_13_live_run_without_admin_access_is_incomplete():
+    """Default workflow token: classic protection unreadable, the rest readable."""
     prot = protection_from_github(
-        branch="main", protection=classic, codeowners="* @alice\n",
-        codeowners_path=".github/CODEOWNERS", codeowners_errors=[],
-        owner_permissions={"alice": True}, teams={})
+        branch="main", protection=_UNREAD,
+        rules=[{"type": "pull_request", "ruleset_id": 1, "parameters": {
+            "required_approving_review_count": 1, "require_code_owner_review": True,
+            "dismiss_stale_reviews_on_push": True}}],
+        rulesets={1: {"id": 1, "name": "main"}},  # bypass_actors omitted
+        codeowners="* @alice\n", codeowners_path=".github/CODEOWNERS",
+        codeowners_errors=[], owner_permissions={"alice": True}, teams={})
     assert prot.evidence == "live"
     report = verify_github(_charter(), prot)
     assert report.status == "incomplete"
+    messages = " ".join(r.message for r in _action(report).reasons)
+    assert "admin access" in messages and "edit the ruleset" in messages
     assert _codes(report) == {"bypass-unchecked"}
+
+
+def test_example_19_ruleset_only_branch_with_an_empty_bypass_list_is_verified():
+    prot = protection_from_github(
+        branch="main", protection=None,
+        rules=[{"type": "pull_request", "ruleset_id": 1, "parameters": {
+            "required_approving_review_count": 1, "require_code_owner_review": True,
+            "dismiss_stale_reviews_on_push": True}}],
+        rulesets={1: {"id": 1, "name": "main", "bypass_actors": []}},
+        codeowners="* @alice\n", codeowners_path=".github/CODEOWNERS",
+        codeowners_errors=[], owner_permissions={"alice": True}, teams={})
+    assert verify_github(_charter(), prot).status == "verified"
 
 
 # ---- compile stays consistent with verify -----------------------------------
 
 def test_compile_scaffold_round_trips_through_verify():
-    """compile's CODEOWNERS + protection, read back, leave only bypass unchecked."""
+    """compile's CODEOWNERS + protection, read back, verify with no reasons."""
     import json
 
     charter = _charter(github="{paths: ['src/**', 'docs/']}")
@@ -387,7 +513,7 @@ def test_compile_scaffold_round_trips_through_verify():
         codeowners_path=".github/CODEOWNERS", codeowners_errors=[],
         owner_permissions={"alice": True}, teams={})
     report = verify_github(charter, prot)
-    assert _codes(report) == {"bypass-unchecked"}
+    assert report.status == "verified" and _codes(report) == set()
 
 
 def test_compile_does_not_scaffold_rules_for_agent_only_approvers():

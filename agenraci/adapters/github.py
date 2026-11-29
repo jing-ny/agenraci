@@ -162,7 +162,8 @@ def compile(charter: Charter) -> str:  # noqa: A001 - mirror CLI "compile" verb
     # exact fields `agenraci verify` reads back (see verify_github /
     # _classic_facts), so the compile→apply→verify loop closes: apply this, then
     # `agenraci verify CHARTER.yaml --repo OWNER/REPO` reports no drift against this
-    # charter (it stays incomplete until bypass evidence is read, #80).
+    # charter (enforce_admins=true and no bypass allowances, so with an admin
+    # token nobody can skip the review, #80).
     #
     # Derived strictly from the charter (the charter is a FLOOR, never inflated):
     #   • required_approving_review_count = 1 (the charter's minimum).
@@ -230,8 +231,9 @@ def compile(charter: Charter) -> str:  # noqa: A001 - mirror CLI "compile" verb
 #   • the CODEOWNERS file itself must be owned only by eligible approvers;
 #   • auto-merge is NOT a bypass (#81): GitHub auto-merge waits for required
 #     reviews and checks, so allow_auto_merge is read but never used as evidence;
-#   • anything not read, not modelled, or not yet judged (bypass, until #80) is
-#     `incomplete`, never a pass.
+#   • whoever can bypass the review must hold the gate's break-glass role
+#     (D4, #80), see "Bypass evidence" below;
+#   • anything not read or not modelled is `incomplete`, never a pass.
 # ─────────────────────────────────────────────────────────────────────────────
 
 _WRITE_PERMISSIONS = {"admin", "maintain", "write"}
@@ -243,6 +245,63 @@ class TeamFacts:
 
     members: list[str] | None = None  # logins; None = not read
     write: bool | None = None         # team has write access; None = not read
+
+
+@dataclass
+class Collaborator:
+    """One person with access to the repo, from the collaborator listing."""
+
+    admin: bool
+    write: bool             # write, maintain or admin
+    role: str | None = None  # GitHub's role_name: read ... admin, or a custom role
+
+
+@dataclass
+class BypassActor:
+    """Someone (or something) GitHub lets skip a review requirement (#80).
+
+    ``kind`` is one of ``user``, ``team``, ``app``, ``deploy-key``,
+    ``repo-role``, ``org-admin``, ``admins`` (classic protection without
+    ``enforce_admins``), ``custom-roles`` (custom repository roles that may hold
+    "bypass branch protections", which verify cannot read) or ``unknown``.
+    """
+
+    kind: str
+    name: str | None = None          # login, "org/team", app, or role name
+    mode: str | None = None          # ruleset bypass_mode: always | pull_request | exempt
+    actor_id: int | str | None = None
+
+    def describe(self) -> str:
+        ident = (self.name if self.name is not None else
+                 f"id {self.actor_id}" if self.actor_id is not None else "(unnamed)")
+        text = {
+            "user": f"@{ident}" if self.name else f"user {ident}",
+            "team": f"team @{ident}" if self.name else f"team {ident}",
+            "app": f"app {ident}",
+            "deploy-key": "deploy keys",
+            "repo-role": (f"repository role '{self.name}'" if self.name
+                          else f"repository role {ident}"),
+            "org-admin": "organization owners",
+            "admins": "repository admins (admins are not enforced)",
+            "custom-roles": "custom repository roles with the bypass permission",
+        }.get(self.kind, f"bypass actor type {self.name!r}")
+        return f"{text} (bypass mode {self.mode})" if self.mode else text
+
+
+@dataclass
+class BypassSource:
+    """One protection source and who can bypass it.
+
+    ``enforces`` holds the review requirements this source enforces
+    (``review``, ``code-owner``, ``stale``); ``None`` means it could not be
+    read, so it may enforce any of them. ``actors`` is ``None`` when the bypass
+    list was not read, and ``unread`` then says why.
+    """
+
+    label: str
+    enforces: frozenset[str] | None
+    actors: list[BypassActor] | None
+    unread: str = ""
 
 
 @dataclass
@@ -266,7 +325,13 @@ class GitHubProtection:
     owner_permissions: dict[str, bool] | None = None  # login (lower) -> has write
     teams: dict[str, TeamFacts] | None = None         # "org/team" (lower) -> facts
     enforce_admins: bool | None = None      # True also when there is no classic rule
-    bypass_actors: list | None = None
+    bypass_actors: list | None = None       # offline: who can bypass the review
+    # Live mode sets bypass_sources (one entry per classic rule or ruleset); an
+    # offline export states enforce_admins + bypass_actors instead, which verify
+    # treats as one source covering every requirement.
+    bypass_sources: list[BypassSource] | None = None
+    collaborators: dict[str, Collaborator] | None = None  # full listing, or None
+    owner_type: str | None = None           # "User" | "Organization"; None = unknown
     allow_auto_merge: bool = False          # read, never used as evidence (#81)
     code_owners: list[str] = field(default_factory=list)  # legacy owner list
     evidence: str = "snapshot"              # "live" | "snapshot"
@@ -334,6 +399,61 @@ def _opt_str(data: dict, key: str) -> str | None:
     raise ValueError(f"`{key}` must be a string or null, got {value!r}")
 
 
+_ROLE_ORDER = ("read", "triage", "write", "maintain", "admin")
+_ACTOR_KINDS = {
+    "user": "user", "team": "team", "integration": "app", "app": "app",
+    "deploykey": "deploy-key", "repositoryrole": "repo-role",
+    "organizationadmin": "org-admin",
+}
+_BYPASS_MODES = {"always", "pull_request", "exempt"}
+
+
+def _parse_actor(raw, *, owner: str | None = None, strict: bool = False) -> BypassActor:
+    """One bypass actor, from GitHub's ruleset shape or an ``@name`` string."""
+    if isinstance(raw, str):
+        name = raw.lstrip("@").lower()
+        return BypassActor("team" if "/" in name else "user", name)
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValueError(f"a bypass actor must be an object or an @name, got {raw!r}")
+        return BypassActor("unknown", str(raw))
+    a_type = str(raw.get("actor_type") or "")
+    kind = _ACTOR_KINDS.get(a_type.replace("_", "").replace("-", "").lower(), "unknown")
+    mode = raw.get("bypass_mode")
+    if strict and mode is not None and mode not in _BYPASS_MODES:
+        raise ValueError(f"`bypass_mode` must be one of {sorted(_BYPASS_MODES)}, got {mode!r}")
+    if strict and kind == "unknown":
+        raise ValueError(f"unknown bypass `actor_type` {a_type!r}")
+    key = {"user": "login", "team": "team", "app": "app", "repo-role": "role"}.get(kind)
+    name = raw.get(key) if key else None
+    if kind == "unknown":
+        name = a_type or None
+    if name is not None:
+        name = str(name).lstrip("@").lower()
+        if kind == "team" and "/" not in name and owner:
+            name = f"{owner.lower()}/{name}"
+    return BypassActor(kind, name, mode, raw.get("actor_id"))
+
+
+def _collaborator(value) -> Collaborator:
+    """A collaborator's access from a role name or ``{permission, role_name}``."""
+    if isinstance(value, str):
+        role = value.lower()
+        if role not in _ROLE_ORDER:
+            raise ValueError(f"collaborator role {value!r} is not a base role; give "
+                             "{\"permission\": ..., \"role_name\": ...} for a custom role")
+        return Collaborator(admin=role == "admin", write=role in _WRITE_PERMISSIONS,
+                            role=role)
+    if isinstance(value, dict):
+        perm = str(value.get("permission") or "").lower()
+        if perm not in _ROLE_ORDER:
+            raise ValueError(f"collaborator `permission` must be a base role, got {perm!r}")
+        role = value.get("role_name")
+        return Collaborator(admin=perm == "admin", write=perm in _WRITE_PERMISSIONS,
+                            role=str(role).lower() if role else perm)
+    raise ValueError(f"a collaborator must map to a role name, got {value!r}")
+
+
 def parse_protection(data: dict, *, branch: str = "main") -> GitHubProtection:
     """Build a ``GitHubProtection`` from an offline export.
 
@@ -350,8 +470,19 @@ def parse_protection(data: dict, *, branch: str = "main") -> GitHubProtection:
          "owner_permissions": {"alice": "write"},
          "teams": {"org/release": {"members": ["alice"], "permission": "write"}},
          "enforce_admins": true,               # null = no classic protection
-         "bypass_actors": [],
+         "bypass_actors": [],                  # who can skip the review
+         "collaborators": {"alice": "admin"},  # needed to expand roles/admins
+         "owner_type": "User",                 # or "Organization"
          "allow_auto_merge": false}
+
+    ``bypass_actors`` lists who can skip the review requirement on the branch,
+    as GitHub's ruleset shape (``{"actor_type": "User", "login": "bob",
+    "bypass_mode": "always"}``; ``Team`` takes ``"team": "org/slug"``,
+    ``RepositoryRole`` takes ``"role": "admin"``) or as ``"@login"`` /
+    ``"@org/team"`` strings. ``collaborators`` maps each login with access to a
+    role name, or to ``{"permission": "write", "role_name": "..."}`` for a
+    custom role; it must list everyone, since roles and admins are expanded
+    from it.
 
     The older shape with only ``code_owners`` (a list of names) still loads, but
     a list of names cannot show which rule applies to which path, so verify
@@ -394,12 +525,22 @@ def parse_protection(data: dict, *, branch: str = "main") -> GitHubProtection:
     for key in ("codeowners_errors", "bypass_actors", "code_owners"):
         if data.get(key) is not None and not isinstance(data[key], list):
             raise ValueError(f"`{key}` must be a list or null")
+    bypass = data.get("bypass_actors")
+    if isinstance(bypass, list):
+        for raw in bypass:
+            _parse_actor(raw, strict=True)
+    collaborators = None
+    if data.get("collaborators") is not None:
+        if not isinstance(data["collaborators"], dict):
+            raise ValueError("`collaborators` must be an object of login -> role")
+        collaborators = {str(k).lstrip("@").lower(): _collaborator(v)
+                         for k, v in data["collaborators"].items()}
+    owner_type = _opt_str(data, "owner_type")
     enforce_admins = None
     if "enforce_admins" in data:
         enforce_admins = (True if data["enforce_admins"] is None
                           else _opt_bool(data, "enforce_admins"))
     errors = data.get("codeowners_errors")
-    bypass = data.get("bypass_actors")
     return GitHubProtection(
         branch=str(data.get("branch", branch)),
         required_reviews=reviews,
@@ -414,6 +555,8 @@ def parse_protection(data: dict, *, branch: str = "main") -> GitHubProtection:
         teams=teams,
         enforce_admins=enforce_admins,
         bypass_actors=list(bypass) if isinstance(bypass, list) else None,
+        collaborators=collaborators,
+        owner_type=owner_type,
         allow_auto_merge=bool(_opt_bool(data, "allow_auto_merge")),
         code_owners=[str(o).lstrip("@") for o in data.get("code_owners", [])],
         evidence="snapshot",
@@ -530,14 +673,6 @@ def _branch_reasons(prot: GitHubProtection, rules: list[Rule]) -> list[Reason]:
             out.append(Reason("incomplete", "unsupported-pattern",
                               f"CODEOWNERS line {r.line} could not be modelled: "
                               f"{r.unsupported}."))
-    if prot.enforce_admins is None or prot.bypass_actors is None:
-        out.append(Reason("incomplete", "bypass-unchecked",
-                          "who can bypass the review requirement was not read "
-                          "(bypass evidence lands with #80)."))
-    elif prot.enforce_admins is False or prot.bypass_actors:
-        out.append(Reason("incomplete", "bypass-not-judged",
-                          "the branch has bypass actors or admins are not enforced; "
-                          "judging them lands with #80."))
     return out
 
 
@@ -636,10 +771,240 @@ def _safe_overlap(pattern: str, rule: Rule) -> bool:
         return True
 
 
+# ── Bypass evidence (#80, contract §4) ───────────────────────────────────────
+#
+# A requirement someone can skip is not a requirement for them. Each protection
+# source (the classic rule, each active ruleset) enforces some of the three
+# review requirements and has its own bypass list. Sources stack, so a person
+# skips a requirement only if they can bypass EVERY source that enforces it.
+# Anyone who can skip any one requirement can merge without the approval the
+# charter asks for. All answers are three-valued: True, False, or None
+# (unknown), and unknown is reported as incomplete, never as a pass.
+#
+#   person ─▶ covered by an actor? ─▶ bypasses the source? ─▶ skips a
+#             (user/team/role/admins)  (any actor)            requirement?
+#                                                             (all sources)
+#   ─▶ can push? ─▶ break-glass holder: caveat · anyone else: drift / incomplete
+
+_REQUIREMENTS = ("review", "code-owner", "stale")
+_REQUIREMENT_TEXT = {"review": "the required approving review",
+                     "code-owner": "code-owner review",
+                     "stale": "stale-approval dismissal"}
+_OTHER = "\0other"  # anyone verify did not list
+
+
+def _who(p: str) -> str:
+    if p == _OTHER:
+        return "someone verify could not list"
+    if p == "deploy-keys":
+        return "a deploy key"
+    if p.startswith("app:"):
+        return f"app {p[4:]}"
+    return f"@{p}"
+
+
+def _covers(actor: BypassActor, p: str, prot: GitHubProtection):
+    """Does ``actor`` stand for ``p``? ``(True|False|None, cause_if_unknown)``."""
+    pseudo = p == "deploy-keys" or p.startswith("app:")
+    kind = actor.kind
+    if kind == "user":
+        if actor.name is None:
+            return None, (f"{actor.describe()} is a bypass actor whose login could "
+                          "not be read")
+        return p == actor.name, None
+    if kind == "team":
+        facts = (prot.teams or {}).get(actor.name or "")
+        if facts is None or facts.members is None:
+            return None, (f"{actor.describe()} is a bypass actor whose members could "
+                          "not be read")
+        return p in {m.lower() for m in facts.members}, None
+    if kind == "app":
+        return p == f"app:{actor.name or actor.actor_id}", None
+    if kind == "deploy-key":
+        return p == "deploy-keys", None
+    if kind == "unknown":
+        return None, f"{actor.describe()} is a bypass actor verify does not model"
+    if pseudo:
+        return False, None
+    # The remaining kinds are held by people with access to the repo.
+    if kind in ("org-admin", "custom-roles") and prot.owner_type == "User":
+        return False, None  # a personal repo has neither
+    if prot.collaborators is None:
+        return None, ("a bypass list names admins or roles, and the repository's "
+                      "collaborators could not be listed, so who holds them is unknown")
+    c = prot.collaborators.get(p) if p != _OTHER else None
+    if c is None:
+        return False, None  # no access to the repo at all
+    if kind == "admins":
+        return c.admin, None
+    if kind == "org-admin":
+        if c.admin:
+            return None, ("organization owners can bypass, and verify does not list "
+                          "them (they are among the repository admins)")
+        return False, None
+    if kind == "custom-roles":
+        if c.write and not c.admin:
+            return None, ("admins are not enforced, so a custom repository role with "
+                          "\"bypass branch protections\" can bypass; verify does not "
+                          "read custom roles")
+        return False, None
+    # repo-role
+    role = actor.name
+    if role is None:
+        if c.write:
+            return None, (f"{actor.describe()} can bypass, and GitHub's API does not "
+                          "say which role that id is")
+        return False, None
+    if c.role == role:
+        return True, None
+    if role in _ROLE_ORDER and c.role in _ROLE_ORDER:
+        if _ROLE_ORDER.index(c.role) > _ROLE_ORDER.index(role):
+            return None, (f"{actor.describe()} can bypass, and it is not documented "
+                          "whether that covers people with a higher role")
+        return False, None
+    if c.write:
+        return None, f"{actor.describe()} can bypass, and verify does not read custom roles"
+    return False, None
+
+
+def _any(results):
+    """Three-valued OR over ``(value, causes, via)`` triples."""
+    vals = [r[0] for r in results]
+    if any(v is True for v in vals):
+        return True, [], [v for r in results if r[0] is True for v in r[2]]
+    if any(v is None for v in vals):
+        return None, [c for r in results if r[0] is None for c in r[1]], []
+    return False, [], []
+
+
+def _source_bypass(src: BypassSource, p: str, prot: GitHubProtection):
+    if src.actors is None:
+        return None, [("bypass-unchecked", src.unread)], []
+    results = []
+    for actor in src.actors:
+        value, cause = _covers(actor, p, prot)
+        results.append((value, [("bypass-unresolved", cause)] if cause else [],
+                        [f"{actor.describe()} on {src.label}"]))
+    return _any(results)
+
+
+def _can_push(p: str, prot: GitHubProtection):
+    if p == "deploy-keys" or p.startswith("app:"):
+        return True, None
+    if prot.collaborators is not None:
+        c = None if p == _OTHER else prot.collaborators.get(p)
+        return bool(c and c.write), None
+    if p == _OTHER:
+        return None, ("the repository's collaborators could not be listed, so it is "
+                      "unknown who else can push")
+    known = (prot.owner_permissions or {}).get(p)
+    if known is None:
+        return None, f"whether @{p} has write access could not be read"
+    return known, None
+
+
+def _bypass_sources(prot: GitHubProtection) -> list[BypassSource] | None:
+    if prot.bypass_sources is not None:
+        return prot.bypass_sources
+    # Offline / flat shape: one source standing for the whole branch.
+    every = frozenset(_REQUIREMENTS)
+    label = "the exported settings"
+    if prot.enforce_admins is None or prot.bypass_actors is None:
+        missing = [k for k, v in (("enforce_admins", prot.enforce_admins),
+                                  ("bypass_actors", prot.bypass_actors)) if v is None]
+        return [BypassSource(label, every, None,
+                             f"the settings do not state {' or '.join(f'`{m}`' for m in missing)}")]
+    actors = [_parse_actor(a) for a in prot.bypass_actors]
+    if prot.enforce_admins is False:
+        actors += [BypassActor("admins"), BypassActor("custom-roles")]
+    return [BypassSource(label, every, actors)]
+
+
+def _people(prot: GitHubProtection, sources: list[BypassSource]) -> list[str]:
+    """Everyone a bypass list could stand for, plus 'anyone else'."""
+    people: set[str] = set(prot.collaborators or {})
+    for src in sources:
+        for a in src.actors or []:
+            if a.kind == "user" and a.name:
+                people.add(a.name)
+            elif a.kind == "team":
+                facts = (prot.teams or {}).get(a.name or "")
+                people.update(m.lower() for m in (facts.members or [] if facts else []))
+            elif a.kind == "app":
+                people.add(f"app:{a.name or a.actor_id}")
+            elif a.kind == "deploy-key":
+                people.add("deploy-keys")
+            elif a.kind in ("admins", "custom-roles", "org-admin", "repo-role"):
+                people.update((prot.owner_permissions or {}))
+    return sorted(people) + [_OTHER]
+
+
+def _bypass_reasons(charter: Charter, action, prot: GitHubProtection) -> list[Reason]:
+    """Who can skip the review requirement, judged against break-glass (D4)."""
+    sources = _bypass_sources(prot)
+    gate = action.gate
+    bg_role = gate.break_glass.who if gate.break_glass is not None else None
+    holders = set(_eligible(charter, bg_role)) if bg_role else set()
+    drift: list[Reason] = []
+    notes: list[Reason] = []
+    unknown: dict[tuple[str, str], list[str]] = {}
+    for p in _people(prot, sources):
+        skips: dict[str, list[str]] = {}
+        open_causes: list[str] = []
+        for req in _REQUIREMENTS:
+            relevant = [s for s in sources if s.enforces is None or req in s.enforces]
+            if not any(s.enforces is not None and req in s.enforces for s in relevant):
+                continue  # not known to be enforced; _branch_reasons reports that
+            per = [_source_bypass(s, p, prot) for s in relevant]
+            if any(v is False for v, _, _ in per):
+                continue  # some source holds p to this requirement
+            if all(v is True for v, _, _ in per):
+                skips[req] = [x for _, _, via in per for x in via]
+            else:
+                open_causes += [c for v, causes, _ in per if v is None for c in causes]
+        if not skips and not open_causes:
+            continue
+        push, push_cause = _can_push(p, prot)
+        if push is False:
+            continue  # cannot merge at all, bypass or not
+        sure = bool(skips) and push is True
+        if push is None and not open_causes:
+            open_causes.append(("bypass-unresolved", push_cause))
+        what = ("the review requirement" if len(skips) == len(_REQUIREMENTS) else
+                " and ".join(_REQUIREMENT_TEXT[r] for r in skips))
+        via = "; ".join(dict.fromkeys(v for vs in skips.values() for v in vs))
+        if p in holders:
+            verb = "can" if sure else "may be able to"
+            how = f" ({via})" if via else ""
+            notes.append(Reason(
+                "note", "break-glass-bypass",
+                f"{_who(p)} holds the break-glass role '{bg_role}' and {verb} bypass "
+                f"the review requirement{how}. GitHub enforces neither the "
+                f"charter's break-glass condition ({gate.break_glass.condition}) nor "
+                "after-the-fact review, so they can bypass at any time."))
+        elif sure:
+            drift.append(Reason(
+                "drift", "bypass-actor",
+                f"{_who(p)} can bypass {what} ({via}) and does not hold the "
+                "break-glass role, so a change can merge without the approval the "
+                "charter requires."))
+        else:
+            for cause in dict.fromkeys(open_causes):
+                unknown.setdefault(cause, []).append(_who(p))
+    out = list(drift)
+    for (code, cause), who in unknown.items():
+        named = [w for w in who if w != _who(_OTHER)]
+        affects = f" (affects {', '.join(named)})" if named else ""
+        out.append(Reason("incomplete", code,
+                          "who can bypass the review requirement could not be fully "
+                          f"established: {cause}{affects}."))
+    return out + notes
+
+
 def _status(reasons: list[Reason]) -> str:
     if any(r.kind == "drift" for r in reasons):
         return "drift"
-    if reasons:
+    if any(r.kind == "incomplete" for r in reasons):
         return "incomplete"
     return "verified"
 
@@ -681,6 +1046,7 @@ def verify_github(
         elif protection.codeowners_found and protection.codeowners is not None:
             reasons.extend(_codeowners_reasons(
                 name, action, set(eligible), protection, rules))
+        reasons.extend(_bypass_reasons(charter, action, protection))
         unique: list[Reason] = []
         for r in reasons:
             if all(r.message != u.message for u in unique):
@@ -784,12 +1150,122 @@ def _ruleset_facts(rules: list | None) -> tuple[int, bool, bool] | None:
     return (count, code_owner, dismiss)
 
 
+_CLASSIC_UNREAD = ("classic branch protection could not be read (GitHub only shows it "
+                   "to a token with admin access to the repository)")
+
+
+def _enforced(count, code_owner, stale) -> frozenset[str]:
+    out = set()
+    if count >= 1:
+        out.add("review")
+    if code_owner:
+        out.add("code-owner")
+    if stale:
+        out.add("stale")
+    return frozenset(out)
+
+
+def _classic_source(protection, owner: str | None) -> BypassSource | None:
+    """The classic rule as a bypass source; None when it enforces no review."""
+    label = "classic branch protection"
+    if protection is _UNREAD:
+        return BypassSource(label, None, None, _CLASSIC_UNREAD)
+    facts = _classic_facts(protection)
+    enforces = _enforced(*facts)
+    if not enforces:
+        return None
+    ea = protection.get("enforce_admins")
+    enabled = ea.get("enabled") if isinstance(ea, dict) else ea
+    if not isinstance(enabled, bool):
+        return BypassSource(label, enforces, None,
+                            "classic branch protection did not say whether admins are "
+                            "enforced")
+    actors: list[BypassActor] = []
+    if not enabled:
+        actors += [BypassActor("admins"), BypassActor("custom-roles")]
+    # GitHub shows this object only to an admin-level token, the same one that can
+    # read the rule at all, so an absent list means none is configured.
+    rpr = protection.get("required_pull_request_reviews") or {}
+    allow = rpr.get("bypass_pull_request_allowances") or {}
+    for u in allow.get("users") or []:
+        actors.append(BypassActor("user", str(u.get("login", "")).lower() or None,
+                                  actor_id=u.get("id")))
+    for t in allow.get("teams") or []:
+        slug = t.get("slug")
+        actors.append(BypassActor(
+            "team", f"{owner.lower()}/{slug.lower()}" if slug and owner else None,
+            actor_id=t.get("id")))
+    for a in allow.get("apps") or []:
+        actors.append(BypassActor("app", a.get("slug") or None, actor_id=a.get("id")))
+    return BypassSource(label, enforces, actors)
+
+
+def _ruleset_sources(rules, rulesets: dict | None, owner: str | None) -> list[BypassSource]:
+    """One source per active ruleset that requires a review on the branch."""
+    if rules is _UNREAD:
+        return [BypassSource("the branch's rulesets", None, None,
+                             "the rules that apply to the branch could not be read")]
+    by_id: dict = {}
+    for rule in rules or []:
+        if rule.get("type") != "pull_request":
+            continue
+        params = rule.get("parameters") or {}
+        enf = _enforced(int(params.get("required_approving_review_count", 0) or 0),
+                        bool(params.get("require_code_owner_review", False)),
+                        bool(params.get("dismiss_stale_reviews_on_push", False)))
+        entry = by_id.setdefault(rule.get("ruleset_id"),
+                                 [set(), rule.get("ruleset_source_type")])
+        entry[0] |= enf
+    out = []
+    for rid, (enf, source_type) in by_id.items():
+        if not enf:
+            continue
+        rs = (rulesets or {}).get(rid)
+        name = rs.get("name") if isinstance(rs, dict) else None
+        where = " (organization)" if source_type == "Organization" else ""
+        label = (f"ruleset {name!r}{where}" if name else f"ruleset {rid}{where}")
+        if not isinstance(rs, dict):
+            out.append(BypassSource(label, frozenset(enf), None,
+                                    f"{label} could not be read"))
+        elif not isinstance(rs.get("bypass_actors"), list):
+            out.append(BypassSource(
+                label, frozenset(enf), None,
+                f"GitHub did not return the bypass list of {label}; it only does for a "
+                "token that can edit the ruleset"))
+        else:
+            out.append(BypassSource(label, frozenset(enf),
+                                    [_parse_actor(a, owner=owner)
+                                     for a in rs["bypass_actors"]]))
+    return out
+
+
+def _collaborator_map(raw) -> dict[str, Collaborator] | None:
+    """The full collaborator listing, or None if it could not be read whole."""
+    if not isinstance(raw, list) or len(raw) >= _PAGE:
+        return None
+    out = {}
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("login"):
+            return None
+        perms = item.get("permissions") or {}
+        admin = bool(perms.get("admin"))
+        out[str(item["login"]).lower()] = Collaborator(
+            admin=admin, write=admin or bool(perms.get("maintain") or perms.get("push")),
+            role=str(item.get("role_name") or "").lower() or None)
+    return out
+
+
+_PAGE = 100
+
+
 def protection_from_github(
     *,
     branch: str,
     protection: dict | None = None,
     rules: list | None = None,
     repo: dict | None = None,
+    rulesets: dict | None = None,
+    collaborators=None,
     codeowners: str | None = None,
     codeowners_found: bool | None = None,
     codeowners_path: str | None = None,
@@ -803,8 +1279,10 @@ def protection_from_github(
     stale dismissal = either. Pass ``_UNREAD`` for a source that could not be
     read: a fact the other source already establishes still counts, anything
     else becomes unknown (incomplete). ``allow_auto_merge`` is read from the repo
-    but not used as evidence (#81). Bypass evidence is not read yet (#80), so it
-    stays None (incomplete).
+    but not used as evidence (#81). Bypass evidence (#80) comes from the classic
+    rule (``enforce_admins``, bypass allowances), each ruleset in ``rulesets``
+    (id -> the ``repos/{repo}/rulesets/{id}`` body, or ``_UNREAD``) and the
+    ``collaborators`` listing used to expand roles and admins.
     """
     sources = [f for f in (_classic_facts(protection), _ruleset_facts(rules))
                if f is not None]
@@ -820,6 +1298,12 @@ def protection_from_github(
         return None if unread else False
 
     found = True if codeowners is not None else codeowners_found
+    owner_obj = (repo or {}).get("owner")
+    owner = owner_obj.get("login") if isinstance(owner_obj, dict) else None
+    owner_type = owner_obj.get("type") if isinstance(owner_obj, dict) else None
+    bypass = [s for s in [_classic_source(protection, owner)] if s is not None]
+    bypass += _ruleset_sources(rules, rulesets, owner)
+    ea = protection.get("enforce_admins") if isinstance(protection, dict) else None
     return GitHubProtection(
         branch=branch,
         required_reviews=count(),
@@ -831,8 +1315,12 @@ def protection_from_github(
         codeowners_errors=codeowners_errors,
         owner_permissions=owner_permissions,
         teams=teams,
-        enforce_admins=None,
+        enforce_admins=(True if protection is None else
+                        ea.get("enabled") if isinstance(ea, dict) else None),
         bypass_actors=None,
+        bypass_sources=bypass,
+        collaborators=_collaborator_map(collaborators),
+        owner_type=owner_type if owner_type in ("User", "Organization") else None,
         allow_auto_merge=bool((repo or {}).get("allow_auto_merge", False)),
         code_owners=parse_codeowners(codeowners) if codeowners else [],
         evidence="live",
@@ -1011,12 +1499,84 @@ def _fetch_live(repo: str, branch: str, runner) -> GitHubProtection:
         if isinstance(obj, dict) and isinstance(obj.get("errors"), list):
             errors = obj["errors"]
         perms, teams = _owner_access(runner, repo, codeowners)
-    return protection_from_github(
+    rulesets = _read_rulesets(runner, repo, rules)
+    prot = protection_from_github(
         branch=branch, protection=protection, rules=rules, repo=repo_obj,
-        codeowners=codeowners, codeowners_found=found,
+        rulesets=rulesets, codeowners=codeowners, codeowners_found=found,
         codeowners_path=path, codeowners_errors=errors,
         owner_permissions=perms, teams=teams,
     )
+    _expand_bypass(runner, repo, prot)
+    return prot
+
+
+def _read_rulesets(runner, repo: str, rules) -> dict:
+    """``repos/{repo}/rulesets/{id}`` for every ruleset that requires a review.
+
+    ``rules/branches`` names each rule's ruleset but not who can bypass it; the
+    ruleset itself has ``bypass_actors``, which GitHub only includes for a token
+    that can edit the ruleset. User and team actors come as ids, so they are
+    resolved to a login or ``org/slug`` here.
+    """
+    if not isinstance(rules, list):
+        return {}
+    owner = repo.split("/", 1)[0]
+    ids = list(dict.fromkeys(r.get("ruleset_id") for r in rules
+                             if isinstance(r, dict) and r.get("type") == "pull_request"
+                             and r.get("ruleset_id") is not None))
+    out: dict = {}
+    team_slugs = None
+    for rid in ids[:_MAX_OWNER_LOOKUPS]:
+        rs = _try_gh(runner, f"repos/{repo}/rulesets/{rid}")
+        out[rid] = rs
+        if not isinstance(rs, dict) or not isinstance(rs.get("bypass_actors"), list):
+            continue
+        for actor in rs["bypass_actors"]:
+            if not isinstance(actor, dict) or actor.get("actor_id") is None:
+                continue
+            kind = actor.get("actor_type")
+            if kind == "User" and not actor.get("login"):
+                user = _try_gh(runner, f"user/{actor['actor_id']}")
+                if isinstance(user, dict) and user.get("login"):
+                    actor["login"] = user["login"]
+            elif kind == "Team" and not actor.get("team"):
+                if team_slugs is None:
+                    listing = _try_gh(runner, f"orgs/{owner}/teams?per_page={_PAGE}")
+                    team_slugs = ({t.get("id"): t.get("slug") for t in listing
+                                   if isinstance(t, dict)}
+                                  if isinstance(listing, list) and len(listing) < _PAGE
+                                  else {})
+                slug = team_slugs.get(actor["actor_id"])
+                if slug:
+                    actor["team"] = f"{owner}/{slug}"
+    return out
+
+
+def _expand_bypass(runner, repo: str, prot: GitHubProtection) -> None:
+    """Read who holds the access a bypass list names: collaborators and teams."""
+    actors = [a for src in prot.bypass_sources or [] for a in src.actors or []]
+    if not actors:
+        return  # nobody can bypass, or nothing could be read anyway
+    raw = _try_gh(runner, f"repos/{repo}/collaborators?affiliation=all&per_page={_PAGE}")
+    collab = _collaborator_map(raw)
+    owner = repo.split("/", 1)[0].lower()
+    if collab is not None and prot.owner_type == "User":
+        # The owner of a personal repo is always its admin, listed or not.
+        collab.setdefault(owner, Collaborator(admin=True, write=True, role="admin"))
+    prot.collaborators = collab
+    teams = dict(prot.teams or {})
+    for a in actors:
+        if a.kind != "team" or not a.name or "/" not in a.name:
+            continue
+        facts = teams.setdefault(a.name, TeamFacts())
+        if facts.members is not None:
+            continue
+        org, slug = a.name.split("/", 1)
+        members = _try_gh(runner, f"orgs/{org}/teams/{slug}/members?per_page={_PAGE}")
+        if isinstance(members, list) and len(members) < _PAGE:
+            facts.members = [m["login"] for m in members
+                             if isinstance(m, dict) and m.get("login")]
+    prot.teams = teams
 
 
 # ─────────────────────────────────────────────────────────────────────────────

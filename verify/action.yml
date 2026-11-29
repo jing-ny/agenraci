@@ -20,9 +20,10 @@ inputs:
     default: main
   token:
     description: >-
-      Token `gh api` uses to read the repo. Reading branch protection needs
-      admin access, which the default workflow token usually lacks; pass an
-      admin-scoped token (for example secrets.ADMIN_PAT) for a full check.
+      Token `gh api` uses to read the repo. Reading branch protection and the
+      ruleset bypass lists needs admin access, which the default workflow token
+      lacks, so with it the result is incomplete; pass an admin-scoped token (for
+      example secrets.ADMIN_PAT) for a full check.
     required: false
     default: ${{ github.token }}
   allow-incomplete:
