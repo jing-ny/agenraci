@@ -292,7 +292,7 @@ def test_cli_sarif_drift_is_error(tmp_path):
     run = _sarif(result)
     assert run["tool"]["driver"]["name"] == "AgenRACI"
     assert {r["id"] for r in run["tool"]["driver"]["rules"]} == {
-        "drift", "incomplete", "unenforceable"}
+        "drift", "incomplete", "unenforceable", "break-glass-bypass"}
     assert [r["ruleId"] for r in run["results"]] == ["drift"]
     assert run["results"][0]["level"] == "error"
     uri = run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
@@ -638,15 +638,17 @@ def test_cli_live_mode_uses_the_live_reader(tmp_path, monkeypatch):
     assert payload["status"] == "verified"
 
 
-def test_cli_live_mode_unread_bypass_is_incomplete(tmp_path, monkeypatch):
-    # The default workflow token cannot read classic protection at all.
+def test_cli_live_mode_unread_protection_is_incomplete(tmp_path, monkeypatch):
+    # The default workflow token cannot read classic protection at all, so
+    # neither the review rule nor who can bypass it is known: never a pass.
     from agenraci.adapters.github import _UNREAD
     monkeypatch.setattr("agenraci.cli.fetch_live_protection", _live_fake(_UNREAD))
     result = _invoke(_charter(tmp_path, _HUMAN_GATED), "--repo", "o/r", "--format", "json")
     payload = json.loads(result.stdout)
     assert result.exit_code == 2
+    assert payload["status"] == "incomplete"
     codes = {r["code"] for r in payload["actions"][0]["reasons"]}
-    assert "bypass-unchecked" in codes
+    assert "evidence-missing" in codes
 
 
 def test_cli_break_glass_bypass_is_a_note_not_a_failure(tmp_path):
