@@ -1,5 +1,9 @@
 # Demo — the checker catching a real gap
 
+> Looking for whether an approval your charter declares is actually required on
+> GitHub? See the [approval-gap walkthrough](approval-gap/). This page shows the
+> charter checker (`validate`) catching a mistake inside the charter itself.
+
 A 20-second story: a charter where two roles both think they're accountable for
 shipping code, the checker catching it (rule **R1**), and the one-line fix passing.
 

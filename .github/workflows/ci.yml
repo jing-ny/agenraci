@@ -39,6 +39,7 @@ jobs:
           agenraci validate examples/blog/charter.yaml
           agenraci validate examples/sprout/charter.yaml
           agenraci validate examples/relay/charter.yaml
+          agenraci validate docs/demo/approval-gap/charter.yaml
 
       - name: Validate the starter template
         run: agenraci validate agenraci/templates/charter.template.yaml

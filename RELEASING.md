@@ -40,6 +40,9 @@ Everything here must be true on `main` before you cut the tag.
       `examples/sprout/`).
 - [ ] **A demo asset is linked from the README** (the `docs/demo/` walkthrough;
       render the GIF with `vhs docs/demo/demo.tape` if shipping the animation).
+- [ ] **The live approval-gap exercise is recorded** for this version (see
+      [below](#live-approval-gap-exercise)), and its actual results match the
+      expected ones, or the differences are fixed or documented.
 - [ ] **Version is bumped** in `pyproject.toml` to the release version (the
       publish workflow refuses to run if the tag and `pyproject` version differ).
 - [ ] **The build is clean locally:**
@@ -56,6 +59,41 @@ Everything here must be true on `main` before you cut the tag.
       agenraci validate examples/sprout/charter.yaml
       deactivate
       ```
+
+## Live approval-gap exercise
+
+The [approval-gap walkthrough](docs/demo/approval-gap/) runs on offline snapshots, so
+it cannot show how verify reads a real repository. Before a release that changes
+verify, the maintainer runs the same scenario once against a repository the
+maintainer controls, and records the results here or in the release notes. This
+needs no third-party repository and no production setting change.
+
+**Setup.** A test repository with a `main` branch, two GitHub accounts standing in for
+Alice and Bob (add `github: <login>` to the two human members of a copy of
+`docs/demo/approval-gap/charter.yaml`), classic branch protection applied from
+`agenraci compile --target github`, and the CODEOWNERS file from `03-corrected.json`
+with the real logins.
+
+| Step | What to do | Expected |
+| --- | --- | --- |
+| 1. Protected state | `agenraci verify CHARTER --repo OWNER/REPO` with a token that has admin access | `verified`, exit 0 (needs bypass evidence, #80; before it ships, `incomplete` with the bypass line, exit 2) |
+| 2. Deliberate drift | Append `*.yml @<bob>` to CODEOWNERS on `main`, run step 1 again | `drift` naming the `*.yml` line, exit 1 |
+| 3. Insufficient access | Run step 1 with a token that only has read access | `incomplete` naming the settings it could not read, exit 2 |
+| 4. Clean up | Revert the CODEOWNERS change, run step 1 again | Same as step 1 |
+
+**Record.**
+
+```text
+AgenRACI version (agenraci --version):
+Date, repository, branch:
+Token used in steps 1, 2 and 4 (kind and permission, never the token itself):
+Token used in step 3:
+Step 1 actual status and exit:
+Step 2 actual status and exit:
+Step 3 actual status and exit:
+Step 4 actual status and exit:
+Differences from expected, and what was done about them:
+```
 
 ## Cutting the release
 

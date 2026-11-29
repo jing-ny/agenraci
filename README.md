@@ -64,8 +64,26 @@ shows what to literally write, mapping graph nodes → roles → accountable own
 
 ## See it catch a gap
 
-A charter where two roles both think they're accountable for shipping code — the
-checker catches it (rule **R1**), and the one-line fix passes:
+**An approval that is not actually required.** The charter says an AI agent's deploy
+changes need Alice's approval. One line appended to CODEOWNERS (`*.yml @bob`) quietly
+makes Bob the only owner of every `deploy/*.yml` file, because GitHub uses the last
+matching rule. `verify` reads an offline snapshot of the settings and names the rule:
+
+<!-- excerpt: 02-override-gap.json -->
+```text
+$ agenraci verify docs/demo/approval-gap/charter.yaml --settings docs/demo/approval-gap/02-override-gap.json
+  ✗ drift change_deploy_config
+      - drift: a change to `deploy/.yml` (in `/deploy/`): CODEOWNERS line 4 (*.yml) lists @bob, who is not an eligible approver, so @bob can satisfy code-owner review.
+DRIFT — 1 action(s) are not enforced the way the charter declares.
+```
+
+The [approval-gap walkthrough](docs/demo/approval-gap/) runs offline in a minute: the
+intended policy, the evidence, the finding, the reviewed correction, and an
+`incomplete` case. It checks a snapshot you supply, not your live repo, and it does
+not block anything at runtime.
+
+**A charter that contradicts itself.** Two roles both think they're accountable for
+shipping code — the checker catches it (rule **R1**), and the one-line fix passes:
 
 ![AgenRACI catching a two-accountable conflict, then passing once fixed](docs/demo/demo.gif)
 
