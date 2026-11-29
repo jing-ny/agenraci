@@ -1,0 +1,40 @@
+# approval-gap: the charter behind the approval-gap walkthrough (README.md here).
+#
+# The intended policy in one sentence: an AI agent may change the deploy
+# configuration, but no such change reaches `main` until Alice, the release
+# manager, approves it. Bob is a platform engineer; he owns other config files,
+# not deploys.
+#
+# Validate it:  agenraci validate docs/demo/approval-gap/charter.yaml
+
+project: approval-gap
+
+roles: [release_manager, platform, deployer]
+
+members:
+  - { name: alice,      type: human, role: release_manager }
+  - { name: bob,        type: human, role: platform }
+  - { name: deploy-bot, type: agent, role: deployer, model: claude-opus-4-8 }
+
+capabilities:
+  deployer:        { grant: [edit_deploy_config] }
+  release_manager: { grant: [approve_deploy] }
+  platform:        { grant: [edit_config] }
+
+actions:
+
+  change_deploy_config:
+    responsible: deployer          # the agent writes the change
+    accountable: release_manager   # Alice answers for what ships
+    consulted:   [platform]
+    capabilities: [edit_deploy_config, approve_deploy]
+    gate:
+      approver: release_manager    # Alice's approval is the one that counts
+      on_timeout: block            # no approval, no merge
+      break_glass: { who: release_manager, condition: sev1_incident, requires_after_review: true }
+    github: { paths: ["/deploy/"] }   # deploy changes live under deploy/
+
+  change_shared_config:
+    responsible: platform
+    accountable: platform
+    capabilities: [edit_config]    # ungated: verify only judges gated actions

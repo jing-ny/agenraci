@@ -10,6 +10,10 @@
 > and **checks** whether a live repo matches it. It never POSTs or PUTs anything to
 > GitHub and never intercepts actions at runtime. "Verify, don't intercept."
 
+**New to verify?** Start with the [approval-gap walkthrough](../demo/approval-gap/): one
+charter, four offline snapshots, and the exact output for an enforced approval, a
+CODEOWNERS rule that overrides it, the corrected setup, and an `incomplete` case.
+
 **What verify checks:** for each gated action, the question in the
 [verification contract](../verification-contract.md): "can any change in this action's
 paths merge without approval from someone the charter allows to approve it?" It reads

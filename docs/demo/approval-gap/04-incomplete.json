@@ -1,0 +1,16 @@
+{
+  "branch": "main",
+  "required_reviews": 1,
+  "require_code_owner_review": true,
+  "dismiss_stale_reviews": true,
+  "codeowners_path": ".github/CODEOWNERS",
+  "codeowners": "/config/              @bob\n*.yml                 @bob\n/deploy/              @alice\n/.github/CODEOWNERS   @alice\n",
+  "codeowners_errors": [],
+  "owner_permissions": {
+    "alice": null,
+    "bob": "write"
+  },
+  "enforce_admins": true,
+  "bypass_actors": [],
+  "allow_auto_merge": false
+}
