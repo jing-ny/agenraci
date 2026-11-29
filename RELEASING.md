@@ -77,7 +77,7 @@ logins.
 
 | Step | What to do | Expected |
 | --- | --- | --- |
-| 1. Protected state | `agenraci verify CHARTER --repo OWNER/REPO` with a token that has admin access | `verified`, exit 0 (needs bypass evidence, #80; before it ships, `incomplete` with the bypass line, exit 2) |
+| 1. Protected state | `agenraci verify CHARTER --repo OWNER/REPO` with a token that has admin access | `verified`, exit 0 |
 | 2. Deliberate drift | Through a pull request that Alice approves, append `*.yml @<bob>` to CODEOWNERS (it becomes line 5), then run step 1 again | `drift` naming CODEOWNERS line 5, exit 1 |
 | 3. Insufficient access | Run step 1 with a read-only token, for example a fine-grained token with only Contents and Metadata read (not Bob's, who has write) | `incomplete` naming the settings it could not read, exit 2 |
 | 4. Clean up | Revert the step 2 change through a pull request Alice approves, run step 1 again | Same as step 1 |
