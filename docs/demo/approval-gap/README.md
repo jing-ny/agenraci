@@ -4,6 +4,9 @@ A charter says who must approve each kind of change. GitHub decides who actually
 This walkthrough shows the gap between the two on one small example, offline, with
 files you can run yourself. No token, no network, no GitHub repo needed.
 
+This needs AgenRACI from `main` (the next release). The latest release, v0.2.1, rejects
+the `github` key this charter uses and checks far less.
+
 AgenRACI charters use RACI: for each type of action, who is **R**esponsible (does it),
 **A**ccountable (owns the outcome), **C**onsulted and **I**nformed. A *gate* adds who
 must approve before the action goes through.
@@ -11,7 +14,7 @@ must approve before the action goes through.
 > Honest scope: `agenraci verify` reads settings and reports whether they match the
 > charter. It never changes GitHub, never watches individual pull requests, and never
 > blocks anything at runtime. The four files here are *snapshots*: what they show is
-> evidence about the moment they were exported, not about the repo today.
+> evidence about the moment someone wrote them down, not about the repo today.
 
 ## The files
 
@@ -21,16 +24,19 @@ must approve before the action goes through.
 | [`01-intended.json`](01-intended.json) | Snapshot: the policy is enforced |
 | [`02-override-gap.json`](02-override-gap.json) | Snapshot: one added CODEOWNERS line quietly overrides it |
 | [`03-corrected.json`](03-corrected.json) | Snapshot: the reviewed correction |
-| [`04-incomplete.json`](04-incomplete.json) | Snapshot: the corrected setup, exported without one piece of evidence |
+| [`04-incomplete.json`](04-incomplete.json) | Snapshot: the corrected setup, missing one piece of evidence |
 
-Each `.json` file is AgenRACI's own offline export shape, described in the
-[cookbook](../../cookbook/check-your-repo.md#offline-mode---settings-exportjson). It is
-not GitHub's branch-protection body.
+Each `.json` file is a summary of the repo's settings in AgenRACI's own offline shape,
+described in the
+[cookbook](../../cookbook/check-your-repo.md#offline-mode---settings-exportjson). You write
+it from what GitHub shows; AgenRACI has no export command. It is not GitHub's
+branch-protection body.
 
 ## Run it
 
 ```bash
-pip install agenraci            # or, from a clone: pip install -e .
+git clone https://github.com/jing-ny/agenraci && cd agenraci
+pip install -e .
 agenraci validate docs/demo/approval-gap/charter.yaml
 agenraci verify docs/demo/approval-gap/charter.yaml --settings docs/demo/approval-gap/02-override-gap.json
 ```
@@ -42,7 +48,8 @@ if the implementation changes, the test fails until this page is updated.
 
 An AI agent, `deploy-bot`, may change the deploy configuration under `deploy/`. No such
 change reaches `main` until Alice, the release manager, approves it. Bob is a platform
-engineer who owns other configuration; he is not an approver for deploys.
+engineer who owns other configuration; he is not an approver for deploys. The gated
+action, abridged (the full file also lists who is consulted and the capabilities):
 
 ```yaml
   change_deploy_config:
@@ -82,11 +89,12 @@ VERIFIED — the observed settings enforce every judged action's approval, as of
 ```
 
 Exit code **0**. Every file under `deploy/` is owned only by Alice, and the CODEOWNERS
-file itself is owned only by Alice, so nobody else can change who approves.
+file itself is owned only by Alice, so no CODEOWNERS change can merge without her
+approval. (A repo admin can still change the branch protection itself.)
 
 ## 3. The gap: one added line
 
-Later, Bob asks to review every YAML file in the repo, and a line is appended at the
+Later, Bob asks to review every `.yml` file in the repo, and a line is appended at the
 end of CODEOWNERS (`02-override-gap.json`):
 
 ```text
@@ -97,8 +105,9 @@ end of CODEOWNERS (`02-override-gap.json`):
 ```
 
 It looks harmless: the `/deploy/` rule still names Alice. But GitHub uses the **last**
-rule that matches a file, so every `deploy/*.yml` file is now owned by Bob alone. Bob
-can approve a deploy change on his own, and Alice is never asked.
+rule that matches a file, so every `.yml` file under `deploy/` is now owned by Bob alone.
+Bob can approve, on his own, a deploy change that touches only `.yml` files, and Alice is
+never asked.
 
 <!-- verify: 02-override-gap.json exit=1 -->
 ```text
@@ -114,12 +123,12 @@ DRIFT — 1 action(s) are not enforced the way the charter declares.
 Exit code **1** (drift). The finding names the rule that causes it (line 4) and the
 shortest path it affects. `deploy/.yml` is that shortest path; a real file such as
 `deploy/prod.yml` is affected the same way. The checker in v0.2.1 and earlier passed
-setups like this, because it only checked that owner names appear somewhere in
-CODEOWNERS (example 2 in the [verification contract](../../verification-contract.md#7-examples)).
+the same setup (without the `github` key, which it rejects), because it only checked
+that owner names appear somewhere in CODEOWNERS (example 2 in the [verification contract](../../verification-contract.md#7-examples)).
 
 ## 4. The reviewed correction
 
-Bob keeps his YAML review everywhere except `deploy/`. The `/deploy/` rule moves below
+Bob keeps his `.yml` review everywhere except `deploy/`. The `/deploy/` rule moves below
 the `*.yml` rule so it wins for deploy files, and the rule for the CODEOWNERS file stays
 last (`03-corrected.json`):
 
@@ -144,10 +153,14 @@ Exit code **0**. This is a configuration GitHub supports today: classic branch
 protection plus an ordered CODEOWNERS file. Have someone other than the change author
 review the CODEOWNERS change before it merges, since the file decides who approves.
 
+Verify judges only the paths in `github.paths`. Here Bob still owns
+`.github/workflows/*.yml`; if your workflows can change how deploys run, add
+`/.github/workflows/` to the action's paths so verify judges them too.
+
 ## 5. An incomplete case, labelled as one
 
-`04-incomplete.json` is the corrected setup exported by a token that could not read
-Alice's access (`"alice": null` under `owner_permissions`). Verify does not assume she
+`04-incomplete.json` is the corrected setup, written down by someone whose token could
+not read Alice's access (`"alice": null` under `owner_permissions`). Verify does not assume she
 has write access. GitHub ignores a code owner without write access, so it cannot tell
 whether her rules count:
 
@@ -163,8 +176,8 @@ Member names (or their `github` handles) are taken as GitHub logins by conventio
 INCOMPLETE — the guarantee could not be established for 1 action(s); this is not a pass.
 ```
 
-Exit code **2**. `incomplete` is never a pass. Supply the missing evidence (here, an
-export from a token that can read collaborator permissions), or accept the gap knowingly
+Exit code **2**. `incomplete` is never a pass. Supply the missing evidence (here, Alice's
+access, read with a token that can see collaborator permissions), or accept the gap knowingly
 with `--allow-incomplete`, which exits 0 and prints a warning:
 
 <!-- verify: 04-incomplete.json exit=0 allow-incomplete -->
@@ -189,13 +202,13 @@ exits 1.
 | --- | --- |
 | `0` | Every judged action is verified, or nothing maps to GitHub |
 | `1` | Drift: some change can merge without an approval the charter requires |
-| `2` | Incomplete or could-not-check: a guarantee could not be established. Never a pass and never a fail |
+| `2` | Incomplete or could-not-check: a guarantee could not be established. Not a pass, and not drift |
 
 ## What a snapshot cannot tell you
 
 - **It is a point in time.** An admin can change protection or CODEOWNERS a minute after
-  the export. Verify says nothing about what merged before or after it.
-- **It is only as good as the export.** Verify trusts the fields as written. A field
+  the snapshot. Verify says nothing about what merged before or after it.
+- **It is only as good as the snapshot.** Verify trusts the fields as written. A field
   that is missing is reported as missing evidence, but a field that is wrong is not
   detected.
 - **Bypass is kept out of the way here.** All four snapshots say admins are enforced and
@@ -207,9 +220,13 @@ exits 1.
 
 ## Doing the same against a live repo
 
+Make a copy of the charter and add each person's real GitHub login
+(`{ name: alice, ..., github: <login> }`), so verify does not read `alice` and `bob` as
+someone else's accounts. Then:
+
 ```bash
 GH_TOKEN=<token with admin access to the repo> \
-  agenraci verify docs/demo/approval-gap/charter.yaml --repo OWNER/REPO
+  agenraci verify my-charter.yaml --repo OWNER/REPO
 ```
 
 Live mode needs the `gh` CLI and a token that can see the repo. Reading branch
@@ -220,8 +237,10 @@ result is could-not-check, also exit 2. See the
 
 On `main` today a live run never reports `verified` for a gated action with a human
 approver: it does not read who can bypass the review yet, so it adds this line and
-exits 2 until [#80](https://github.com/jing-ny/agenraci/issues/80) ships:
+exits 2 (1 if there is also drift) until
+[#80](https://github.com/jing-ny/agenraci/issues/80) ships:
 
+<!-- live-reason -->
 ```text
       - incomplete: who can bypass the review requirement was not read (bypass evidence lands with #80).
 ```

@@ -84,3 +84,22 @@ def test_readme_excerpt_is_taken_from_the_walkthrough():
     full_lines = full["body"].splitlines()
     for line in m["body"].splitlines():
         assert line in full_lines, f"README excerpt line not in the walkthrough: {line!r}"
+
+
+def test_exit_code_sentences_match_the_blocks():
+    for block in BLOCKS:
+        if block["allow"]:
+            continue
+        after = PAGE[block.end():].lstrip("\n")
+        assert after.startswith(f"Exit code **{block['exit']}**"), block["file"]
+
+
+def test_quoted_live_reason_still_exists_in_the_code():
+    # The live-mode line on the page is prose, not a run; make sure the code can
+    # still produce it, so a change in that message fails here until the page
+    # is updated.
+    m = re.search(r"<!-- live-reason -->\n```text\n\s*- incomplete: (?P<msg>.*?)\n```", PAGE, re.S)
+    assert m, "the page lost its quoted live-mode line"
+    source = (ROOT / "agenraci" / "adapters" / "github.py").read_text(encoding="utf-8")
+    joined = re.sub(r'"\s*\n\s*(?:f)?"', "", source)  # join adjacent string literals
+    assert m["msg"] in joined

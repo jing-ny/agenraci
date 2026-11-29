@@ -67,7 +67,8 @@ shows what to literally write, mapping graph nodes → roles → accountable own
 **An approval that is not actually required.** The charter says an AI agent's deploy
 changes need Alice's approval. One line appended to CODEOWNERS (`*.yml @bob`) quietly
 makes Bob the only owner of every `deploy/*.yml` file, because GitHub uses the last
-matching rule. `verify` reads an offline snapshot of the settings and names the rule:
+matching rule. `verify` reads an offline snapshot of the settings and names the rule
+(excerpt; this needs AgenRACI from `main`, not yet released):
 
 <!-- excerpt: 02-override-gap.json -->
 ```text
