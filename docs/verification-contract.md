@@ -1,10 +1,9 @@
 # GitHub verification contract
 
-Status: **accepted by the maintainer** (issue #78) and **implemented on main except §4**
-(bypass evidence, #80). #79 (approval and scope) and #81 (auto-merge) follow it. Until
-#80 lands, bypass is never judged: a live run does not read it and reports `incomplete`,
-and an offline export that lists any bypass is `incomplete`. "Today" in this document
-means the v0.2.1 release, before these changes. The decisions in §9 are settled.
+Status: **accepted by the maintainer** (issue #78) and **implemented on main**: #79
+(approval and scope), #80 (bypass evidence, §4) and #81 (auto-merge) follow it. "Today"
+in this document means the v0.2.1 release, before these changes. The decisions in §9
+are settled.
 
 ## 1. The question verify answers
 
@@ -141,12 +140,71 @@ cannot be bypassed by that actor.
 | Observed | Status |
 | --- | --- |
 | Classic protection: admins enforced, no bypass allowances | contributes to `verified` |
-| Classic protection: `enforce_admins` off | repository admins are bypass actors: `drift` unless every admin is a break-glass holder, `incomplete` if the admin list cannot be read |
+| Classic protection: `enforce_admins` off | repository admins are bypass actors: `drift` unless every admin is a break-glass holder, `incomplete` if the admin list cannot be read. In an organization repo, custom roles can also bypass and are not read, so a writer who is neither an admin nor a break-glass holder makes it `incomplete` |
 | Ruleset-only branch: bypass list read and empty (`enforce_admins` does not apply to rulesets; admins bypass only if listed) | contributes to `verified` |
 | A bypass actor who is a break-glass holder | `verified` with a caveat: GitHub enforces neither the charter's break-glass `condition` nor `requires_after_review`, so the holder can bypass at any time (D4) |
 | Any other bypass actor, in any bypass mode | `drift` |
 | A bypass list that could not be read (common with the default workflow token) | `incomplete` |
 | A role- or team-based bypass whose members could not be resolved | `incomplete` |
+
+### How verify reads and judges bypass (#80)
+
+**Sources.** Each protection source that requires a review is judged on its own: the
+classic rule, and each active ruleset that `rules/branches/{branch}` lists with a
+`pull_request` rule. A source enforces some of three requirements (an approving review,
+code-owner review, stale-review dismissal). A person skips a requirement only if they can
+bypass **every** source that enforces it, and anyone who can skip any one of them can
+merge without the approval the charter requires. A source that could not be read may
+enforce anything, so it turns a "can bypass" into "unknown", never into a pass.
+
+**Who a bypass list stands for.**
+
+| Actor | Who it covers |
+| --- | --- |
+| Classic `enforce_admins` off | every repository admin, from `repos/{repo}/collaborators?affiliation=all`; in an organization repo also custom roles with "bypass branch protections", which verify does not read (see below) |
+| Classic allowance or ruleset `User` | that login (a ruleset gives a user id, resolved with `user/{id}`) |
+| Classic allowance or ruleset `Team` | the team's members (`orgs/{org}/teams/{slug}/members`; a ruleset gives a team id, resolved through `orgs/{org}/teams`) |
+| Classic allowance app, ruleset `Integration` or `DeployKey` | the app or deploy keys themselves; never a break-glass holder, so always `drift` |
+| Ruleset `RepositoryRole` | the collaborators holding that role. The API gives only an id and does not document which role it is, so verify never guesses: anyone with write access who is not a break-glass holder is `incomplete`. An offline export may name the role (`"role": "admin"`); then holders of exactly that role are judged, and holders of a higher role are `incomplete`, because GitHub does not document whether they are covered |
+| Ruleset `OrganizationAdmin` | organization owners, who are among the repository admins; verify does not list them, so any admin who is not a break-glass holder is `incomplete` |
+
+A person who cannot push (no write access) cannot merge, bypass or not, and is ignored.
+A named bypass user or team member missing from the collaborator listing is looked up
+with `repos/{repo}/collaborators/{login}/permission`, because the listing may not show
+access granted another way; if that lookup fails, who can push is unknown. An app found
+on several lists (a classic allowance gives its slug and id, a ruleset only its id) is
+one actor.
+Every bypass mode counts: `always`, `pull_request` (bypass on the pull request, so it can
+merge without approval) and `exempt` (the rules do not run for that actor, and no audit
+entry is written).
+
+**Reason codes.** `bypass-actor` (drift: a named person, team member, app or deploy key
+outside the break-glass role can bypass); `bypass-unchecked` (incomplete: a bypass list
+or the source itself could not be read); `bypass-unresolved` (incomplete: a team, role,
+admin set or write access could not be resolved to people); `break-glass-bypass` (a
+`note`: a break-glass holder can bypass, with the D4 caveat; it never changes the
+status).
+
+**Assumptions and limits.**
+
+- GitHub shows classic protection only to a token with admin access, the same access
+  that shows its bypass allowances. So when the rule is readable and
+  `bypass_pull_request_allowances` is absent, no allowance is configured.
+- An omitted `bypass_actors` is unread, never empty. An empty list is trusted only when
+  the token has admin access to the repository; otherwise it may be a hidden list and
+  counts as unread.
+- Organization rulesets are judged like repository rulesets when their bypass list can
+  be read (usually only with an org owner's token), and are `incomplete` otherwise.
+- A ruleset that requires code-owner review requires an approval even with an approving
+  review count of 0.
+- Not read, so `incomplete` when they matter: custom repository roles (organization
+  repos with admins not enforced), the members of organization owners, and any listing
+  of 100 or more collaborators, team members or teams (verify reads one page).
+- Rule-suite history (who did bypass) is not read; past bypasses say nothing about the
+  configuration now.
+- These response shapes were checked against GitHub's documentation, not a configured
+  test repository, because branch protection could not be changed while #80 was built.
+  Maintainer trials (#83) should confirm them.
 
 ## 5. Evidence sources and failures
 
@@ -156,7 +214,7 @@ cannot be bypassed by that actor.
 | One control unreadable (for example classic protection 403, ruleset bypass list omitted) | the actions that depend on it are `incomplete`, naming the control |
 | Classic protection 404 with the message "Branch not protected" (or `branches/{branch}` reports `protected: false`) | no classic protection (benign). Any other 404 on that endpoint is treated as unreadable (`incomplete`), because GitHub can return 404 where it means "not allowed". Today any 404 counts as benign. |
 | No CODEOWNERS file | `drift` for every judged action, since code-owner review then enforces nothing |
-| Offline `--settings` export | each field must be stated; an **absent** field is missing evidence (`incomplete`), not a default of `0`/`false`. New fields: `codeowners` (the raw file text, so precedence can be evaluated; `null` means no file), `codeowners_path` (where it lives, so its own owners can be judged), `codeowners_errors`, `dismiss_stale_reviews`, `owner_permissions`, `teams` (members and access of team owners), `enforce_admins`, `bypass_actors`. No file list is needed, since scope comes from the patterns (§3). |
+| Offline `--settings` export | each field must be stated; an **absent** field is missing evidence (`incomplete`), not a default of `0`/`false`. New fields: `codeowners` (the raw file text, so precedence can be evaluated; `null` means no file), `codeowners_path` (where it lives, so its own owners can be judged), `codeowners_errors`, `dismiss_stale_reviews`, `owner_permissions`, `teams` (members and access of team owners, and members of bypass teams), `enforce_admins`, `bypass_actors` (who can bypass on the branch, as one source), `collaborators` (everyone with access and their role) and `owner_type`; these two are needed only when a bypass list names admins or roles. No file list is needed, since scope comes from the patterns (§3). |
 | Snapshot vs live | output always says which one it used; a snapshot is evidence about the moment it was taken |
 
 ## 6. Output and compatibility
@@ -189,6 +247,8 @@ Additive for one release, then the old keys are removed:
 - New top-level `status` (`verified` / `drift` / `incomplete` / `could-not-check` /
   `nothing-to-verify`), `evidence` (`live` or `snapshot`), and an `actions` array with
   one entry per gated action: `{action, status, paths, eligible_approvers, reasons[]}`.
+  A reason's `kind` is `drift`, `incomplete` or `note`; a `note` (the break-glass
+  caveat) never changes the status.
 - `ok` keeps its current meaning (no drift) for one release, marked deprecated.
 - `findings` keeps drift findings. `unenforceable` is kept as an alias of the
   `incomplete` entries whose reason is `no-human-approver`, marked deprecated. Its
@@ -215,7 +275,8 @@ unreadable, so the expected result is exit `2` with the unreadable controls name
 Each repo gets one of `verified`, `drift`, `incomplete`, `could-not-check`,
 `nothing-to-verify`. The sweep exits with the worst repo result using the table above.
 A truncated listing makes the sweep at least `incomplete`; truncated plus any drift
-exits `1`. SARIF keeps reporting drift as `error` and adds `incomplete` as `warning`.
+exits `1`. SARIF keeps reporting drift as `error`, adds `incomplete` as `warning`, and
+reports the break-glass caveat as `note`.
 
 ### Versioning
 
@@ -243,7 +304,7 @@ says so.
 | 8 | Accountable and approver roles have only agent members | `unenforceable`, exit 0 | `incomplete` (reason `no-human-approver`) |
 | 9 | Auto-merge on, gate `on_timeout: block` | drift before #81, pass after | `verified` |
 | 10 | Required reviews 0, auto-merge on | drift | `drift` |
-| 11 | Ruleset bypass actor: repository admin role, admins are not break-glass holders | pass | `drift` |
+| 11 | Ruleset bypass actor: repository admin role, admins are not break-glass holders | pass | `drift` from an offline export that names the role; `incomplete` live, because the API gives only a role id |
 | 12 | Ruleset bypass actor is the break-glass holder | pass | `verified`, bypass listed with the D4 caveat |
 | 13 | Live run with default `GITHUB_TOKEN`, protection endpoint 403 | could-not-check, exit 2 (whole run aborts) | `incomplete`, exit 2, names the control |
 | 14 | Offline export with no bypass fields | pass | `incomplete` |

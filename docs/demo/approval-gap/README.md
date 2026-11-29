@@ -235,14 +235,17 @@ protection needs admin access; with less, the settings it cannot read come out
 result is could-not-check, also exit 2. See the
 [cookbook](../../cookbook/check-your-repo.md#step-4-verify) for the full list.
 
-On `main` today a live run never reports `verified` for a gated action with a human
-approver: it does not read who can bypass the review yet, so it adds this line and
-exits 2 (1 if there is also drift) until
-[#80](https://github.com/jing-ny/agenraci/issues/80) ships:
+With an admin-scoped token, verify also reads who can bypass the review
+([#80](https://github.com/jing-ny/agenraci/issues/80)): `enforce_admins`, bypass
+allowances and ruleset bypass lists. That is what lets a live run of the corrected setup
+come out `verified`. With a token that lacks admin access, such as the default workflow
+token, classic branch protection cannot be read at all, so on a branch protected only by
+classic protection the review settings come out unread and the run exits 2 (1 if there
+is also drift), with lines such as:
 
 <!-- live-reason -->
 ```text
-      - incomplete: who can bypass the review requirement was not read (bypass evidence lands with #80).
+      - incomplete: required approving reviews were not observed.
 ```
 
 The live behaviour of this walkthrough has not been recorded against a configured

@@ -23,10 +23,14 @@ approve, owners without write access are ignored) and judges every path an actio
 `verified`, `drift`, `incomplete` or `not-applicable`. `incomplete` means a guarantee could
 not be established, and it is never a pass.
 
-**Known limitation:** who can bypass the review requirement (admins, bypass actors) is
-not judged yet ([#80](https://github.com/jing-ny/agenraci/issues/80)). Live verify does
-not read it, so a live run reports `incomplete` until #80 ships. An offline export can
-state it; any bypass that is present is reported as `incomplete`, not judged.
+**Who can bypass the review:** verify also reads who can skip the review requirement
+([#80](https://github.com/jing-ny/agenraci/issues/80)): repository admins when classic
+protection does not enforce admins, classic bypass allowances, and each ruleset's bypass
+list. Anyone on those lists who is not one of the gate's break-glass holders makes the
+action `drift`. A break-glass holder is allowed, with a note that GitHub does not enforce
+the break-glass condition. A list verify could not read, or a team or role whose members
+it could not resolve, is `incomplete`. Reading these lists needs an admin-level token, so
+with the default workflow token a live run is `incomplete`.
 
 Auto-merge is not a bypass: GitHub auto-merge waits for required reviews and checks, so
 verify does not report enabled auto-merge as drift, and compile does not tell you to turn
@@ -253,13 +257,36 @@ exist. Without `gh` or access to the repo, the result is could-not-check; withou
 admin, the settings verify can't read leave the affected actions `incomplete`. Both
 exit 2 — see the table below.
 
-Until [#80](https://github.com/jing-ny/agenraci/issues/80) ships, live verify does not
-read who can bypass the review requirement, so every mapped action with a human approver
-comes out `incomplete` with this reason, and the run exits 2:
+Live verify also reads who can bypass the review requirement. It reads `enforce_admins`
+and the bypass allowances from classic protection, and the `bypass_actors` of every
+active ruleset that requires a review on the branch (`repos/OWNER/REPO/rulesets/ID`).
+To turn teams, roles and admins into people, it reads the repo's collaborator list and
+each bypass team's members. Protection sources stack: a person skips a requirement only
+if they can bypass every source that enforces it.
+
+| What verify needs | Token permission |
+| --- | --- |
+| Classic protection, including `enforce_admins` and bypass allowances | Administration: read (repo admin) |
+| A ruleset's `bypass_actors` | Permission to edit that ruleset (repo admin, or a role with "edit repository rules"); an organization ruleset usually needs an org owner |
+| The collaborator list, with roles | Write access to the repo |
+| A team's members | Read access to the organization's teams |
+
+The default workflow token has none of the admin-level permissions, so a run with it
+comes out `incomplete`. On a branch protected only by classic protection (what `compile`
+sets up), the review settings themselves are unreadable, so the lines are
+`evidence-missing`. When a ruleset also requires a review, verify names each bypass list
+it could not read, for example:
 
 ```text
-      - incomplete: who can bypass the review requirement was not read (bypass evidence lands with #80).
+      - incomplete: who can bypass the review requirement could not be fully established: classic branch protection could not be read (GitHub only shows it to a token with admin access to the repository).
 ```
+
+Pass an admin-scoped token for a full check (the Action's `token` input). What verify
+does not do yet, so these stay `incomplete`: map a repository role bypass given only as
+an id (GitHub's API does not say which role an id is) to people other than break-glass
+holders, list organization owners, read custom repository roles, or page through more
+than 100 collaborators, team members or teams. An empty ruleset bypass list counts only
+when the token is a repository admin.
 
 Any drift is still reported, and drift exits 1. Pass `--allow-incomplete` to exit 0 (with
 a warning) when the only problem is evidence verify could not establish. It does not
@@ -287,6 +314,8 @@ body from step 2, which is a different format. It looks like this:
   "owner_permissions": {"dev": "write"},
   "enforce_admins": true,
   "bypass_actors": [],
+  "collaborators": {"dev": "admin", "you": "write"},
+  "owner_type": "Organization",
   "allow_auto_merge": false
 }
 ```
@@ -301,9 +330,19 @@ Every field is evidence. A field that is missing is reported as missing evidence
 - `owner_permissions` gives each owner's access: `true`/`false`, or a role such as
   `"write"`, `"maintain"`, `"admin"`, `"read"`. For a team owner, add
   `"teams": {"org/team": {"members": ["alice"], "permission": "write"}}`.
-- `enforce_admins` and `bypass_actors` say who can bypass the review. `enforce_admins:
-  null` means the branch has no classic protection. A bypass that is present is reported
-  `incomplete` until #80 judges it.
+- `enforce_admins` and `bypass_actors` say who can bypass the review on the branch.
+  `enforce_admins: null` means the branch has no classic protection; `false` means
+  repository admins can bypass. Each `bypass_actors` entry is `"@login"`, `"@org/team"`,
+  or GitHub's ruleset shape with a name added: `{"actor_type": "User", "login": "bob",
+  "bypass_mode": "always"}`, `{"actor_type": "Team", "team": "org/release"}`,
+  `{"actor_type": "RepositoryRole", "role": "admin"}`, `{"actor_type": "Integration",
+  "actor_id": 7}`, `{"actor_type": "DeployKey"}` or `{"actor_type":
+  "OrganizationAdmin"}`. A team bypass needs its members under `teams`.
+- `collaborators` lists everyone with access to the repo and their role (`"admin"`,
+  `"maintain"`, `"write"`, `"triage"`, `"read"`, or `{"permission": "write",
+  "role_name": "my-custom-role"}`). verify needs it to turn admins and roles into
+  people. `owner_type` (`"User"` or `"Organization"`) says whether custom roles and
+  organization owners can exist.
 - Types are strict. A yes/no field takes JSON `true`/`false` (never `"true"` or `1`),
   `required_reviews` takes a whole number, and the list fields take lists. A value of
   the wrong type makes verify stop with "could not read settings" (exit 2) rather than
