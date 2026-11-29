@@ -487,8 +487,26 @@ def test_example_19_ruleset_only_branch_with_an_empty_bypass_list_is_verified():
             "dismiss_stale_reviews_on_push": True}}],
         rulesets={1: {"id": 1, "name": "main", "bypass_actors": []}},
         codeowners="* @alice\n", codeowners_path=".github/CODEOWNERS",
-        codeowners_errors=[], owner_permissions={"alice": True}, teams={})
+        codeowners_errors=[], owner_permissions={"alice": True}, teams={},
+        repo={"permissions": {"admin": True}})
     assert verify_github(_charter(), prot).status == "verified"
+
+
+def test_empty_ruleset_bypass_list_from_a_non_admin_token_is_incomplete():
+    # GitHub hides the list from a token that cannot edit the ruleset; an empty
+    # list is trusted only from a token that could have seen a full one.
+    prot = protection_from_github(
+        branch="main", protection=None,
+        rules=[{"type": "pull_request", "ruleset_id": 1, "parameters": {
+            "required_approving_review_count": 1, "require_code_owner_review": True,
+            "dismiss_stale_reviews_on_push": True}}],
+        rulesets={1: {"id": 1, "name": "main", "bypass_actors": []}},
+        codeowners="* @alice\n", codeowners_path=".github/CODEOWNERS",
+        codeowners_errors=[], owner_permissions={"alice": True}, teams={},
+        repo={"permissions": {"admin": False}})
+    report = verify_github(_charter(), prot)
+    assert report.status == "incomplete"
+    assert {r.code for r in report.actions[0].reasons} == {"bypass-unchecked"}
 
 
 # ---- compile stays consistent with verify -----------------------------------

@@ -64,7 +64,7 @@ def _collab(**roles):
 
 def _runner(*, owner_type="Organization", protection=None, rules=(0, "[]", ""),
             rulesets=None, collaborators=None, users=None, teams_list=None,
-            members=None, calls=None, owner="o"):
+            members=None, calls=None, owner="o", admin=True, perms=None):
     """A fake `gh api` runner. CODEOWNERS is `* @alice`, alice has write."""
     rulesets = rulesets or {}
     members = members or {}
@@ -75,6 +75,7 @@ def _runner(*, owner_type="Organization", protection=None, rules=(0, "[]", ""),
             calls.append(path)
         if path == f"repos/{owner}/r":
             return _ok({"owner": {"login": owner, "type": owner_type},
+                        "permissions": {"admin": admin},
                         "allow_auto_merge": False})
         if path.endswith("/branches/main/protection"):
             return protection or _NOT_PROTECTED
@@ -92,6 +93,11 @@ def _runner(*, owner_type="Organization", protection=None, rules=(0, "[]", ""),
             return _ok({"errors": []})
         if "/collaborators/alice/permission" in path:
             return _ok({"permission": "write", "role_name": "write"})
+        if "/collaborators/" in path and path.endswith("/permission"):
+            login = path.split("/")[-2]
+            if perms is None or login not in perms:
+                return (1, "", "gh: Not Found (HTTP 404)")
+            return _ok({"permission": perms[login], "role_name": perms[login]})
         if path.startswith(f"repos/{owner}/r/collaborators?"):
             return collaborators or _FORBIDDEN
         if path.startswith("user/"):
@@ -257,3 +263,50 @@ def test_personal_repo_owner_counts_as_an_admin_even_if_unlisted():
                            collaborators=_collab(alice="admin"))
     assert report.status == "drift"
     assert any("@o " in f.message for f in report.findings)
+
+
+def test_same_app_on_classic_and_ruleset_lists_is_one_actor():
+    # Classic names the app by slug, the ruleset only by id: still one app,
+    # which bypasses both sources.
+    report, _, _ = _verify(
+        protection=_classic(allowances={"apps": [{"slug": "deployer", "id": 7}]}),
+        rules=_ok([_RULE]),
+        rulesets={9: _ok({"id": 9, "name": "main", "bypass_actors": [
+            {"actor_id": 7, "actor_type": "Integration", "bypass_mode": "always"}]})},
+        collaborators=_collab(alice="admin"))
+    assert report.status == "drift"
+    assert any("app deployer" in f.message for f in report.findings)
+
+
+def test_bypass_user_missing_from_the_listing_is_looked_up():
+    # The listing can miss access granted another way, such as an org role.
+    allow = {"users": [{"login": "carol", "id": 3}]}
+    report, _, _ = _verify(protection=_classic(allowances=allow),
+                           collaborators=_collab(alice="admin"), perms={"carol": "write"})
+    assert report.status == "drift"
+    assert any("@carol" in f.message for f in report.findings)
+    report, _, _ = _verify(protection=_classic(allowances=allow),
+                           collaborators=_collab(alice="admin"), perms={"carol": "none"})
+    assert report.status == "verified"
+    report, codes, _ = _verify(protection=_classic(allowances=allow),
+                               collaborators=_collab(alice="admin"))
+    assert report.status == "incomplete" and "bypass-unresolved" in codes
+
+
+def test_empty_ruleset_list_from_a_non_admin_token_is_not_trusted():
+    report, codes, _ = _verify(
+        protection=None, rules=_ok([_RULE]), admin=False,
+        rulesets={9: _ok({"id": 9, "name": "main", "bypass_actors": []})})
+    assert report.status == "incomplete" and codes == {"bypass-unchecked"}
+
+
+def test_code_owner_review_with_zero_approvals_still_holds_admins():
+    # Admins are not enforced on classic, but a ruleset nobody bypasses still
+    # needs a code owner's approval, so the review is not skipped.
+    rule = dict(_RULE, parameters=dict(_RULE["parameters"],
+                                       required_approving_review_count=0))
+    report, codes, _ = _verify(
+        protection=_classic(enforce_admins=False), rules=_ok([rule]),
+        rulesets={9: _ok({"id": 9, "name": "owners", "bypass_actors": []})},
+        collaborators=_collab(alice="admin", bob="admin"))
+    assert report.status == "verified", codes

@@ -268,7 +268,10 @@ if they can bypass every source that enforces it.
 | A team's members | Read access to the organization's teams |
 
 The default workflow token has none of the admin-level permissions, so a run with it
-comes out `incomplete`, naming each list it could not read:
+comes out `incomplete`. On a branch protected only by classic protection (what `compile`
+sets up), the review settings themselves are unreadable, so the lines are
+`evidence-missing`. When a ruleset also requires a review, verify names each bypass list
+it could not read, for example:
 
 ```text
       - incomplete: who can bypass the review requirement could not be fully established: classic branch protection could not be read (GitHub only shows it to a token with admin access to the repository).
@@ -278,7 +281,8 @@ Pass an admin-scoped token for a full check (the Action's `token` input). What v
 does not do yet, so these stay `incomplete`: map a repository role bypass given only as
 an id (GitHub's API does not say which role an id is) to people other than break-glass
 holders, list organization owners, read custom repository roles, or page through more
-than 100 collaborators, team members or teams.
+than 100 collaborators, team members or teams. An empty ruleset bypass list counts only
+when the token is a repository admin.
 
 Any drift is still reported, and drift exits 1. Pass `--allow-incomplete` to exit 0 (with
 a warning) when the only problem is evidence verify could not establish. It does not

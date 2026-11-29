@@ -140,7 +140,7 @@ cannot be bypassed by that actor.
 | Observed | Status |
 | --- | --- |
 | Classic protection: admins enforced, no bypass allowances | contributes to `verified` |
-| Classic protection: `enforce_admins` off | repository admins are bypass actors: `drift` unless every admin is a break-glass holder, `incomplete` if the admin list cannot be read |
+| Classic protection: `enforce_admins` off | repository admins are bypass actors: `drift` unless every admin is a break-glass holder, `incomplete` if the admin list cannot be read. In an organization repo, custom roles can also bypass and are not read, so a writer who is neither an admin nor a break-glass holder makes it `incomplete` |
 | Ruleset-only branch: bypass list read and empty (`enforce_admins` does not apply to rulesets; admins bypass only if listed) | contributes to `verified` |
 | A bypass actor who is a break-glass holder | `verified` with a caveat: GitHub enforces neither the charter's break-glass `condition` nor `requires_after_review`, so the holder can bypass at any time (D4) |
 | Any other bypass actor, in any bypass mode | `drift` |
@@ -169,6 +169,11 @@ enforce anything, so it turns a "can bypass" into "unknown", never into a pass.
 | Ruleset `OrganizationAdmin` | organization owners, who are among the repository admins; verify does not list them, so any admin who is not a break-glass holder is `incomplete` |
 
 A person who cannot push (no write access) cannot merge, bypass or not, and is ignored.
+A named bypass user or team member missing from the collaborator listing is looked up
+with `repos/{repo}/collaborators/{login}/permission`, because the listing may not show
+access granted another way; if that lookup fails, who can push is unknown. An app found
+on several lists (a classic allowance gives its slug and id, a ruleset only its id) is
+one actor.
 Every bypass mode counts: `always`, `pull_request` (bypass on the pull request, so it can
 merge without approval) and `exempt` (the rules do not run for that actor, and no audit
 entry is written).
@@ -185,15 +190,21 @@ status).
 - GitHub shows classic protection only to a token with admin access, the same access
   that shows its bypass allowances. So when the rule is readable and
   `bypass_pull_request_allowances` is absent, no allowance is configured.
-- An omitted `bypass_actors` is unread, never empty.
+- An omitted `bypass_actors` is unread, never empty. An empty list is trusted only when
+  the token has admin access to the repository; otherwise it may be a hidden list and
+  counts as unread.
+- Organization rulesets are judged like repository rulesets when their bypass list can
+  be read (usually only with an org owner's token), and are `incomplete` otherwise.
+- A ruleset that requires code-owner review requires an approval even with an approving
+  review count of 0.
 - Not read, so `incomplete` when they matter: custom repository roles (organization
   repos with admins not enforced), the members of organization owners, and any listing
   of 100 or more collaborators, team members or teams (verify reads one page).
 - Rule-suite history (who did bypass) is not read; past bypasses say nothing about the
   configuration now.
-- The live check of these response shapes was done against GitHub's documentation, not
-  a configured test repository (the session that built #80 could not change branch
-  protection). Maintainer trials (#83) should confirm them.
+- These response shapes were checked against GitHub's documentation, not a configured
+  test repository, because branch protection could not be changed while #80 was built.
+  Maintainer trials (#83) should confirm them.
 
 ## 5. Evidence sources and failures
 
@@ -293,7 +304,7 @@ says so.
 | 8 | Accountable and approver roles have only agent members | `unenforceable`, exit 0 | `incomplete` (reason `no-human-approver`) |
 | 9 | Auto-merge on, gate `on_timeout: block` | drift before #81, pass after | `verified` |
 | 10 | Required reviews 0, auto-merge on | drift | `drift` |
-| 11 | Ruleset bypass actor: repository admin role, admins are not break-glass holders | pass | `drift` |
+| 11 | Ruleset bypass actor: repository admin role, admins are not break-glass holders | pass | `drift` from an offline export that names the role; `incomplete` live, because the API gives only a role id |
 | 12 | Ruleset bypass actor is the break-glass holder | pass | `verified`, bypass listed with the D4 caveat |
 | 13 | Live run with default `GITHUB_TOKEN`, protection endpoint 403 | could-not-check, exit 2 (whole run aborts) | `incomplete`, exit 2, names the control |
 | 14 | Offline export with no bypass fields | pass | `incomplete` |

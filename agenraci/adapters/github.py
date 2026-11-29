@@ -803,6 +803,23 @@ def _who(p: str) -> str:
     return f"@{p}"
 
 
+def _app_key(actor: BypassActor) -> str:
+    return f"app:{actor.name or actor.actor_id}"
+
+
+def _unify_apps(sources: list[BypassSource]) -> None:
+    """Name every app by its slug where any source gives one for its id.
+
+    Classic allowances list an app's slug, rulesets only its id; without this the
+    same app on both would count as two actors, each bypassing one source.
+    """
+    actors = [a for src in sources for a in src.actors or [] if a.kind == "app"]
+    slugs = {a.actor_id: a.name for a in actors if a.name and a.actor_id is not None}
+    for a in actors:
+        if a.name is None and a.actor_id in slugs:
+            a.name = slugs[a.actor_id]
+
+
 def _covers(actor: BypassActor, p: str, prot: GitHubProtection):
     """Does ``actor`` stand for ``p``? ``(True|False|None, cause_if_unknown)``."""
     pseudo = p == "deploy-keys" or p.startswith("app:")
@@ -819,7 +836,7 @@ def _covers(actor: BypassActor, p: str, prot: GitHubProtection):
                           "not be read")
         return p in {m.lower() for m in facts.members}, None
     if kind == "app":
-        return p == f"app:{actor.name or actor.actor_id}", None
+        return p == _app_key(actor), None
     if kind == "deploy-key":
         return p == "deploy-keys", None
     if kind == "unknown":
@@ -931,7 +948,7 @@ def _people(prot: GitHubProtection, sources: list[BypassSource]) -> list[str]:
                 facts = (prot.teams or {}).get(a.name or "")
                 people.update(m.lower() for m in (facts.members or [] if facts else []))
             elif a.kind == "app":
-                people.add(f"app:{a.name or a.actor_id}")
+                people.add(_app_key(a))
             elif a.kind == "deploy-key":
                 people.add("deploy-keys")
             elif a.kind in ("admins", "custom-roles", "org-admin", "repo-role"):
@@ -1156,7 +1173,8 @@ _CLASSIC_UNREAD = ("classic branch protection could not be read (GitHub only sho
 
 def _enforced(count, code_owner, stale) -> frozenset[str]:
     out = set()
-    if count >= 1:
+    if count >= 1 or code_owner:
+        # Code-owner review still needs an approval, even with a count of 0.
         out.add("review")
     if code_owner:
         out.add("code-owner")
@@ -1200,7 +1218,8 @@ def _classic_source(protection, owner: str | None) -> BypassSource | None:
     return BypassSource(label, enforces, actors)
 
 
-def _ruleset_sources(rules, rulesets: dict | None, owner: str | None) -> list[BypassSource]:
+def _ruleset_sources(rules, rulesets: dict | None, owner: str | None,
+                     admin: bool | None = None) -> list[BypassSource]:
     """One source per active ruleset that requires a review on the branch."""
     if rules is _UNREAD:
         return [BypassSource("the branch's rulesets", None, None,
@@ -1232,6 +1251,12 @@ def _ruleset_sources(rules, rulesets: dict | None, owner: str | None) -> list[By
                 label, frozenset(enf), None,
                 f"GitHub did not return the bypass list of {label}; it only does for a "
                 "token that can edit the ruleset"))
+        elif not rs["bypass_actors"] and admin is not True:
+            # An empty list is only trusted from a token that could see a full one.
+            out.append(BypassSource(
+                label, frozenset(enf), None,
+                f"GitHub returned an empty bypass list for {label} to a token without "
+                "admin access, so the list may be hidden"))
         else:
             out.append(BypassSource(label, frozenset(enf),
                                     [_parse_actor(a, owner=owner)
@@ -1302,7 +1327,10 @@ def protection_from_github(
     owner = owner_obj.get("login") if isinstance(owner_obj, dict) else None
     owner_type = owner_obj.get("type") if isinstance(owner_obj, dict) else None
     bypass = [s for s in [_classic_source(protection, owner)] if s is not None]
-    bypass += _ruleset_sources(rules, rulesets, owner)
+    perms = (repo or {}).get("permissions")
+    admin = perms.get("admin") if isinstance(perms, dict) else None
+    bypass += _ruleset_sources(rules, rulesets, owner, admin)
+    _unify_apps(bypass)
     ea = protection.get("enforce_admins") if isinstance(protection, dict) else None
     return GitHubProtection(
         branch=branch,
@@ -1563,7 +1591,6 @@ def _expand_bypass(runner, repo: str, prot: GitHubProtection) -> None:
     if collab is not None and prot.owner_type == "User":
         # The owner of a personal repo is always its admin, listed or not.
         collab.setdefault(owner, Collaborator(admin=True, write=True, role="admin"))
-    prot.collaborators = collab
     teams = dict(prot.teams or {})
     for a in actors:
         if a.kind != "team" or not a.name or "/" not in a.name:
@@ -1577,6 +1604,34 @@ def _expand_bypass(runner, repo: str, prot: GitHubProtection) -> None:
             facts.members = [m["login"] for m in members
                              if isinstance(m, dict) and m.get("login")]
     prot.teams = teams
+    prot.collaborators = _add_unlisted(runner, repo, collab, actors, teams)
+
+
+def _add_unlisted(runner, repo, collab, actors, teams):
+    """Read the access of named bypass people the collaborator listing left out.
+
+    The listing may miss access granted another way (an organization role, say),
+    so a named person absent from it is looked up, not assumed to lack access. If
+    any lookup fails, who can push is unknown, and so is the whole listing.
+    """
+    if collab is None:
+        return None
+    named = {a.name for a in actors if a.kind == "user" and a.name}
+    for a in actors:
+        facts = teams.get(a.name or "") if a.kind == "team" else None
+        named.update(m.lower() for m in (facts.members or [] if facts else []))
+    missing = sorted(n for n in named if n not in collab)
+    if len(missing) > _MAX_OWNER_LOOKUPS:
+        return None
+    for login in missing:
+        got = _try_gh(runner, f"repos/{repo}/collaborators/{login}/permission")
+        if not isinstance(got, dict) or not got.get("permission"):
+            return None
+        base = str(got["permission"]).lower()
+        collab[login] = Collaborator(
+            admin=base == "admin", write=base in ("admin", "write"),
+            role=str(got.get("role_name") or base).lower())
+    return collab
 
 
 # ─────────────────────────────────────────────────────────────────────────────
