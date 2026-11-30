@@ -485,6 +485,6 @@ does not apply protection rules, does not intercept pull requests, and does not
 enforce approvals at the moment an agent acts. The verify step is a read-only
 audit: it tells you drift exists, or that it could not tell; closing the drift is a human action (re-run step
 3). Runtime interception — pausing an agent until a human approves — is a roadmap
-item (v0.3, HumanLayer connector), not a current capability. What you get today is
+item (a HumanLayer connector), not a current capability. What you get today is
 an honest, automated answer to: "does the repo currently enforce what the charter
 declares?"

@@ -31,8 +31,9 @@ repository or a third-party repository.
       agenraci --version
       ```
 
-      Note the commit SHA next to the version in the record; until the version bump
-      lands, `--version` still prints the development version.
+      Note the commit SHA next to the version in the record. `--version` should print
+      the version you are about to tag; a development version means the commit is
+      from before the version bump.
 
 ## 1. Set up the test repository
 

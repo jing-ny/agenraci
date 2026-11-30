@@ -4,8 +4,8 @@ A charter says who must approve each kind of change. GitHub decides who actually
 This walkthrough shows the gap between the two on one small example, offline, with
 files you can run yourself. No token, no network, no GitHub repo needed.
 
-This needs AgenRACI from `main` (the next release). The latest release, v0.2.1, rejects
-the `github` key this charter uses and checks far less.
+This needs AgenRACI 0.3.0 or later. Earlier releases reject the `github` key this charter
+uses and check far less.
 
 AgenRACI charters use RACI: for each type of action, who is **R**esponsible (does it),
 **A**ccountable (owns the outcome), **C**onsulted and **I**nformed. A *gate* adds who
