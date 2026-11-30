@@ -11,18 +11,18 @@
 > AgenRACI is one plain-language file that answers that up front, for every kind
 > of action: who may do it, who signs off, and who owns the outcome.
 
-**Current development focus:** trustworthy GitHub approval verification, followed by
-three maintainer trials. See the [next-round plan](PLAN.md) and
+**Current development focus:** three maintainer trials of the GitHub approval
+verification that v0.3.0 delivers. See the [next-round plan](PLAN.md) and
 [contributor entry points](CONTRIBUTING.md#current-contribution-priorities).
 
-**Current verification limitations:** in the latest release (v0.2.1), the checker compares
-selected protection settings and owner names mentioned anywhere in CODEOWNERS, so passing
-does not establish path-specific approval or the designated gate approver. The main branch
-now judges each gated action path by path against the designated approvers, and judges
-who can bypass the review ([#80](https://github.com/jing-ny/agenraci/issues/80)), as the
-[contract](docs/verification-contract.md) defines. Reading bypass lists needs an
-admin-level token; with the default workflow token a live check reports `incomplete`,
-never a pass.
+**Current verification limitations:** since v0.3.0, the checker judges each gated action
+path by path against the designated approvers, and judges who can bypass the review
+([#80](https://github.com/jing-ny/agenraci/issues/80)), as the
+[contract](docs/verification-contract.md) defines. Reading branch protection and bypass
+lists needs an admin-level token; with the default workflow token a live check reports
+`incomplete`, never a pass. Releases before v0.3.0 compared selected protection settings
+and owner names mentioned anywhere in CODEOWNERS, so a pass from them does not establish
+path-specific approval or the designated gate approver.
 
 For decades, teams have used **RACI** — a simple chart of who is *Responsible,
 Accountable, Consulted, and Informed* for each kind of work. RACI quietly assumes
@@ -105,7 +105,8 @@ Full walkthrough + a recordable GIF script: [`docs/demo/`](docs/demo/).
 ## What AgenRACI is (and isn't) yet
 
 **Today, AgenRACI validates charters, generates configuration scaffolds, and checks
-selected GitHub settings for drift**, for one repository or an organization. The
+whether GitHub enforces each gated action's approval**, for one repository or an
+organization, reporting drift or what it could not check. The
 GitHub comparison has the coverage limitations noted above.
 
 It does not intercept actions or enforce approvals at runtime. Generated agent
@@ -340,15 +341,18 @@ agenraci/
 ## Roadmap
 
 - **Shipped:** charter validation (R1–R6), Claude Code and GitHub configuration
-  generation, live/offline GitHub verification, and org-wide scanning in v0.2.1.
-- **Next round:** define the verification contract; correct approval/scope, bypass
-  evidence, and auto-merge handling; create a reproducible demonstration; run three
-  maintainer trials. Implementation is planned, not shipped.
+  generation, live/offline GitHub verification, and org-wide scanning in v0.2.1. In
+  v0.3.0: the [verification contract](docs/verification-contract.md), path-by-path
+  approval checks, bypass evidence, `incomplete` results instead of silent passes,
+  corrected auto-merge handling, and a reproducible
+  [approval-gap walkthrough](docs/demo/approval-gap/).
+- **Next round:** run three maintainer trials and decide on further investment from
+  what they show.
 - **Deferred:** runtime connectors, GitLab, dashboards, and broader governance features.
   Further investment depends on useful findings and retained usage.
 
 The [active plan](PLAN.md) contains issues, dependencies, acceptance criteria, and
-investment decision rules. There are no scheduled v0.3–v0.5 commitments.
+investment decision rules. No later versions or dates are committed.
 
 ## FAQ
 

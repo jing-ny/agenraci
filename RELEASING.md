@@ -68,6 +68,9 @@ verify, the maintainer runs the same scenario once against a repository the
 maintainer controls, and records the results in the release notes (or an issue they
 link to). This needs no third-party repository and no production setting change.
 
+The commands for each step are in
+[docs/launch/live-approval-gap-checklist.md](docs/launch/live-approval-gap-checklist.md).
+
 **Setup.** A test repository with a `main` branch; two GitHub accounts standing in for
 Alice and Bob, both collaborators with write access and their invitations accepted;
 a copy of `docs/demo/approval-gap/charter.yaml` with `github: <login>` added to those

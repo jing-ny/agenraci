@@ -1,6 +1,8 @@
 # AgenRACI — next-round plan
 
-Drafted 2026-09-07. Status: planned; implementation has not started.
+Drafted 2026-09-07. Status (updated 2026-11-30): steps 1 to 3 are implemented on `main`
+for release as v0.3.0 (#78 to #81 closed; #82's offline walkthrough merged). The live
+release check in #82 and the maintainer trials in #83 remain open.
 The [original launch plan](docs/planning/launch-plan-v0.1.md) is preserved as a
 historical snapshot; local links have been adjusted for its archive location.
 
@@ -13,9 +15,12 @@ changes entering a protected branch, including agent-created changes.
 Use a four-week window starting when implementation and recruitment begin, with roughly
 five focused maintainer engineering days. This is an investment cap, not a delivery
 estimate or a deadline for volunteers. Unsupported guarantees must remain explicitly
-incomplete. Choose a release version after assessing compatibility impact.
+incomplete. Choose a release version after assessing compatibility impact; the contract
+settled on 0.3.0.
 
 ## Evidence and uncertainty
+
+As assessed in September 2026 against v0.2.1, before the fixes in steps 1 and 2.
 
 - Local assessment: 98 tests passed; overridden and optional CODEOWNERS both produced
   false passes for a designated-owner approval requirement.
@@ -100,12 +105,12 @@ an unobserved retention outcome is unknown, not success or failure.
 
 | Issue | Dependency / starting point |
 | --- | --- |
-| [#78: Define the GitHub verification contract and incomplete-coverage behavior](https://github.com/jing-ny/agenraci/issues/78) | Start first; maintainer scope decision |
-| [#79: Fix GitHub approval verification for CODEOWNERS precedence and designated approvers](https://github.com/jing-ny/agenraci/issues/79) | Depends on #78; fixtures can start now |
-| [#80: Represent bypass and missing evidence without reporting complete verification](https://github.com/jing-ny/agenraci/issues/80) | Depends on #78; coordinate with #79 |
-| [#81: Fix auto-merge being treated as bypassing a blocking approval gate](https://github.com/jing-ny/agenraci/issues/81) | Independent smaller fix |
-| [#82: Add a reproducible approval-gap walkthrough and verify the release end to end](https://github.com/jing-ny/agenraci/issues/82) | Draft now; final output after #79–#81 |
-| [#83: Validate usefulness with three maintainer trials and record an investment decision](https://github.com/jing-ny/agenraci/issues/83) | Maintainer-led; corrected release needed for retention evaluation |
+| [#78: Define the GitHub verification contract and incomplete-coverage behavior](https://github.com/jing-ny/agenraci/issues/78) | Done: contract accepted (#85, #86) |
+| [#79: Fix GitHub approval verification for CODEOWNERS precedence and designated approvers](https://github.com/jing-ny/agenraci/issues/79) | Done (#88) |
+| [#80: Represent bypass and missing evidence without reporting complete verification](https://github.com/jing-ny/agenraci/issues/80) | Done (#89) |
+| [#81: Fix auto-merge being treated as bypassing a blocking approval gate](https://github.com/jing-ny/agenraci/issues/81) | Done (in #88) |
+| [#82: Add a reproducible approval-gap walkthrough and verify the release end to end](https://github.com/jing-ny/agenraci/issues/82) | Offline walkthrough done (#90); live release check open |
+| [#83: Validate usefulness with three maintainer trials and record an investment decision](https://github.com/jing-ny/agenraci/issues/83) | Open; maintainer-led, starts after the v0.3.0 release |
 
 Comment on an issue with your intended scope before substantial work to avoid duplication.
 Issues are unassigned unless someone volunteers. Maintainer owns contract decisions,
@@ -117,4 +122,4 @@ before release. No implementation, merge, release, or outreach is implied by thi
 
 Runtime connectors, GitLab, dashboards, richer authority graphs, automatic remediation,
 a charter-free scanner, and a GitHub App. Revisit authentication improvements only if
-trials reveal a repeated blocker. See [TODOS.md](TODOS.md). No v0.3–v0.5 dates are promised.
+trials reveal a repeated blocker. See [TODOS.md](TODOS.md). No dates are promised for later versions.
